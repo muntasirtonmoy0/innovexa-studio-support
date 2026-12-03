@@ -2598,7 +2598,8 @@ client.on("messageCreate", async (message) => {
   } else {
     saveLevels();
   }
-   
+  });
+
 /* =========================
    SLASH COMMANDS & INTERACTIONS
 ========================= */
