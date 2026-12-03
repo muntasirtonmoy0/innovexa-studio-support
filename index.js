@@ -2498,30 +2498,60 @@ client.on("messageCreate", async (message) => {
     });
   }
 
+  /* --- ANTI-CHATS MODULE --- */
+  if (!bypass && isModuleEnabled(message.guild.id, "anti_chats")) {
+    if (typeof message.channel.topic === "string" && message.channel.topic.includes("[CHAT_LOCKED]")) {
+      await message.delete().catch(() => {});
+      return;
+    }
+  }
+
+  /* --- ANTI-SPAM MODULE --- */
+  if (!bypass && isModuleEnabled(message.guild.id, "anti_spam")) {
+    const spamKey = `${message.guild.id}:${message.author.id}`;
+    const now = Date.now();
+    const recent = (spamTracker.get(spamKey) || []).filter(ts => now - ts < 6000);
+    recent.push(now);
+    spamTracker.set(spamKey, recent);
+
+    if (recent.length >= 6) {
+      spamTracker.set(spamKey, []);
+      await message.delete().catch(() => {});
+      if (isModuleEnabled(message.guild.id, "auto_mute")) {
+        await member?.timeout(10 * 60 * 1000, "[Module] Anti-Spam burst detected").catch(() => {});
+      }
+      const logCh = getModuleUpdateChannel(message.guild, "audit");
+      if (logCh) logCh.send(`🛡️ **Anti-Spam** muted ${message.author} (\`${message.author.id}\`) for rapid messaging in ${message.channel}.`).catch(() => {});
+      return;
+    }
+  }
+
   /* --- 4. AUTOMOD FILTERS (TIER 1, 2, 3 & INVITES) --- */
   if (!bypass) {
-    if (DISCORD_INVITE_REGEX.test(message.content)) {
+    if (isModuleEnabled(message.guild.id, "anti_links") && DISCORD_INVITE_REGEX.test(message.content)) {
       await message.delete().catch(() => {});
-      issueAutoWarning(message.author.id, "Unauthorized server invite or promotion link");
+      if (isModuleEnabled(message.guild.id, "auto_warning")) {
+        issueAutoWarning(message.author.id, "Unauthorized server invite or promotion link");
+      }
       return;
     }
 
     const banTerm = findMatchedTerm(message.content, badWordsDB.ban);
-    if (banTerm) {
+    if (banTerm && isModuleEnabled(message.guild.id, "auto_ban")) {
       await message.delete().catch(() => {});
       await message.guild.members.ban(message.author.id, { reason: `[AutoMod Tier 3] Prohibited: "${banTerm}"` }).catch(() => {});
       return;
     }
 
     const muteTerm = findMatchedTerm(message.content, badWordsDB.mute);
-    if (muteTerm) {
+    if (muteTerm && isModuleEnabled(message.guild.id, "auto_mute")) {
       await message.delete().catch(() => {});
       await member?.timeout(2 * 3600000, `[AutoMod Tier 2] Prohibited: "${muteTerm}"`).catch(() => {});
       return;
     }
 
     const warnTerm = findMatchedTerm(message.content, badWordsDB.warn);
-    if (warnTerm) {
+    if (warnTerm && isModuleEnabled(message.guild.id, "auto_warning")) {
       await message.delete().catch(() => {});
       issueAutoWarning(message.author.id, `Prohibited word: "${warnTerm}"`);
       return;
@@ -2542,32 +2572,33 @@ client.on("messageCreate", async (message) => {
     levels[userId].level++;
     saveLevels();
 
-    const levelChannel = (cfg.channels.level && client.channels.cache.get(cfg.channels.level)) || message.channel;
-    if (levelChannel) {
-      const levelUpEmbed = new EmbedBuilder()
-        .setColor(0x00A8FC)
-        .setTitle("🎉 LEVEL UP!")
-        .setDescription(
-          "🌸 **A NEW DECREE** 🌸\n\n" +
-          "**CONGRATULATIONS** 🧑‍🌾\n" +
-          `**${message.member?.displayName || message.author.username}!** YOU REACHED **LEVEL ${levels[userId].level}** 💧\n\n` +
-          "🕊️ **KEEP STRIVING 〜**\n" +
-          "**GREATNESS AWAITS**\n" +
-          "**AT THE NEXT STEP OF 〜**\n" +
-          "**YOUR PATH 〜 <3.** 🕊️"
-        )
-        .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }));
+    if (isModuleEnabled(message.guild.id, "level_auto_msg")) {
+      const levelChannel = (cfg.channels.level && client.channels.cache.get(cfg.channels.level)) || message.channel;
+      if (levelChannel) {
+        const levelUpEmbed = new EmbedBuilder()
+          .setColor(0x00A8FC)
+          .setTitle("🎉 LEVEL UP!")
+          .setDescription(
+            "🌸 **A NEW DECREE** 🌸\n\n" +
+            "**CONGRATULATIONS** 🧑‍🌾\n" +
+            `**${message.member?.displayName || message.author.username}!** YOU REACHED **LEVEL ${levels[userId].level}** 💧\n\n` +
+            "🕊️ **KEEP STRIVING 〜**\n" +
+            "**GREATNESS AWAITS**\n" +
+            "**AT THE NEXT STEP OF 〜**\n" +
+            "**YOUR PATH 〜 <3.** 🕊️"
+          )
+          .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }));
 
-      await levelChannel.send({
-        content: `${message.author}`,
-        embeds: [levelUpEmbed]
-      }).catch(() => {});
+        await levelChannel.send({
+          content: `${message.author}`,
+          embeds: [levelUpEmbed]
+        }).catch(() => {});
+      }
     }
   } else {
     saveLevels();
   }
-});
-
+   
 /* =========================
    SLASH COMMANDS & INTERACTIONS
 ========================= */
@@ -2586,6 +2617,65 @@ client.on("interactionCreate", async (interaction) => {
         ephemeral: true
       });
     }
+
+/* --- /MODULE POPUP / PANEL COMMAND --- */
+    if (commandName === "module") {
+      if (!isServerOwner(interaction.user, interaction.guild)) {
+        return interaction.reply({ content: "❌ Only the **Server Owner** can configure server modules.", flags: MessageFlags.Ephemeral });
+      }
+      if (!hasGuildOwnerPin(interaction.guildId)) {
+        return interaction.reply({ content: "🔐 Set an Owner PIN first with `/setpin pin:<your_pin>` before managing modules.", flags: MessageFlags.Ephemeral });
+      }
+
+      const key = `${interaction.guildId}:${interaction.user.id}`;
+      const state = pendingModuleSelections.get(key) || { mode: "multi", selected: [], action: "activate" };
+      pendingModuleSelections.set(key, state);
+
+      const mods = getGuildModules(interaction.guildId);
+      const statusLines = Object.entries(MODULE_CATALOG).map(([mKey, meta]) => {
+        const isOn = mods[mKey] !== false;
+        const picked = state.selected.includes(mKey) ? " ◀️ *Selected*" : "";
+        return `${isOn ? "🟢" : "🔴"} **${meta.label}** — *${isOn ? "ON" : "OFF"}*${picked}`;
+      });
+
+      const embed = new EmbedBuilder()
+        .setColor(0x7C3AED)
+        .setTitle("🧩 Server Module Control Panel")
+        .setDescription(
+          `**Selection Mode:** \`${state.mode === "multi" ? "Multiple Select" : "Single Select"}\`\n` +
+          `Select one or more modules below, then click **Activate (PIN)** or **Turn Off (PIN)** to confirm with your **Owner PIN**.\n\n` +
+          statusLines.join("\n")
+        )
+        .setTimestamp();
+
+      const maxVals = state.mode === "single" ? 1 : Math.min(25, Object.keys(MODULE_CATALOG).length);
+      const selectMenu = new StringSelectMenuBuilder()
+        .setCustomId("module_select_menu")
+        .setPlaceholder(state.mode === "single" ? "Select 1 module..." : "Select 1 or more modules...")
+        .setMinValues(1)
+        .setMaxValues(maxVals)
+        .addOptions(
+          Object.entries(MODULE_CATALOG).slice(0, 25).map(([mKey, meta]) => ({
+            label: meta.label,
+            value: mKey,
+            description: `${mods[mKey] !== false ? "Currently ON" : "Currently OFF"} • ${meta.group}`,
+            emoji: mods[mKey] !== false ? "🟢" : "🔴"
+          }))
+        );
+
+      const btnRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId("module_toggle_mode").setLabel(state.mode === "multi" ? "Mode: Multiple" : "Mode: Single").setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId("module_confirm_activate").setLabel("Activate (PIN)").setEmoji("✅").setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId("module_confirm_deactivate").setLabel("Turn Off (PIN)").setEmoji("⛔").setStyle(ButtonStyle.Danger)
+      );
+
+      return interaction.reply({
+        embeds: [embed],
+        components: [new ActionRowBuilder().addComponents(selectMenu), btnRow],
+        flags: MessageFlags.Ephemeral
+      });
+    }
+     
 /* --- Economy Games --- */  
 if (commandName === "battle") return runDinoBattle(interaction, interaction.user, interaction.options.getUser("opponent"), interaction.options.getInteger("bet") || 0);
     if (commandName === "coinflip") return interaction.reply(runCoinflip(interaction.user.id, interaction.options.getInteger("bet"), interaction.options.getString("side") || "heads"));
@@ -3380,187 +3470,152 @@ if (commandName === "prefix") {
 
     /* --- HELP MENU COMMAND --- */
     if (commandName === "help") {
-      const selectedCategory = interaction.options.getString("category") || "overview";
       const activePrefix = typeof getSelectedServerPrefix === "function"
         ? getSelectedServerPrefix(interaction.guildId)
         : (getGuildConfig(interaction.guildId)?.prefix || "In");
 
-      function getHelpEmbed(cat) {
-        if (cat === "info") {
-          return new EmbedBuilder()
-            .setColor(0x7C3AED)
-            .setAuthor({ name: "Innovexa Studio • Command Hub", iconURL: THUMBNAIL })
-            .setTitle("🌐 General & Server Information")
-            .setDescription(
-              "Core server policies, support tickets, and escalation controls.\n\n" +
-              "🔹 **`/rules`**\n" +
-              "└ Read the official bot rules and fair-play policy.\n" +
-              "🔹 **`/tac`**\n" +
-              "└ View the Terms & Conditions for using the bot.\n" +
-              "🔹 **`/panel`**\n" +
-              "└ Post the interactive support ticket dropdown panel.\n" +
-              "🔹 **`/elevate [target] [reason]`**\n" +
-              "└ Escalate a claimed ticket to the **Server Owner** or **CEO**.\n" +
-              "🔹 **`/help [category]`**\n" +
-              "└ Browse commands interactively by category."
-            )
-            .setImage(BANNER)
-            .setFooter({ text: `Active Prefix: "${activePrefix}" • General & Info` })
-            .setTimestamp();
+      const HELP_MODULES = {
+        mod_auto: {
+          title: "🔨 Auto Moderation & Protection Modules",
+          desc:
+            "**Uses & Functionality:** Automated protection and punishment toggles.\n\n" +
+            "• **Auto Ban / Mute / Warning:** Enforces Tier 3/2/1 bad words & penalties.\n" +
+            "• **Anti Auto Ban / Mute / Warning:** Protects staff/whitelisted users from false triggers.\n" +
+            "• **Anti Chats / Anti Spam / Anti Links:** Blocks locked chats (`[CHAT_LOCKED]`), burst spam & invite links.\n" +
+            "• **Commands:** `/badword`, `/warn`, `/warnlist`, `/removewarn`, `/clearwarn`, `/mute`, `/unmute`, `/mutehistory`, `/ban`, `/unban`, `/banhistory`"
+        },
+        antinuke_mod: {
+          title: "⚔️ Antinuke & Deletion Protection",
+          desc:
+            "**Uses & Functionality:** Defends against mass channel/role deletions & bans.\n\n" +
+            "• **Anti Auto Nuke & Anti Auto Deletion (Roles & Channels):** Punishes **both** the triggering user and a bot executor, and posts updates to your log channel.\n" +
+            "• **Commands:** `/module`, `/setchannel`, `/setpin`, `/unlock`, `/lock`, `/staff`"
+        },
+        auto_msgs: {
+          title: "🔔 Automated Messages & Tracking",
+          desc:
+            "**Uses & Functionality:** Automated announcements, invite tracking & level cards.\n\n" +
+            "• **Invite Tracker & Invite Msg Log:** Tracks real/fake/left invites & logs activity.\n" +
+            "• **Welcome Auto Msg, Goodbye Auto Msg, Boost Auto Msg & Level Auto Msg:** Automated server & level notifications.\n" +
+            "• **Commands:** `/setmessage`, `/setchannel`, `/invite`, `/invitedashboard`, `/level`, `/leaderboard`, `/messages`, `/afk`"
+        },
+        economy_games: {
+          title: "🦖 Dino Economy, Battles, Gambling & Arcade",
+          desc:
+            "**Uses & Functionality:** 30 dinosaurs across 6 tiers, crates, weapons, global auctions, PvP/wild battles & mini-games.\n\n" +
+            `• **Prefix & Dinos:** \`/prefix select\`, \`${activePrefix} hunt\`, \`${activePrefix} zoo\`, \`${activePrefix} team\`, \`${activePrefix} open\`, \`${activePrefix} equip\`, \`${activePrefix} daily\`, \`${activePrefix} quest\`, \`${activePrefix} auction\`\n` +
+            `• **Battles & Games:** \`${activePrefix} battle\`, \`${activePrefix} coinflip\`, \`${activePrefix} spin\`, \`${activePrefix} mines\`, \`${activePrefix} rps\`, \`${activePrefix} chess\`, \`${activePrefix} uno\`, \`${activePrefix} typingrace\`, \`/tictactoe\`, \`/wordle\`, \`/guess\`, \`/snake\``
+        },
+        tickets_info: {
+          title: "🎫 Tickets, Rules, T&C & Giveaways",
+          desc:
+            "**Uses & Functionality:** Support tickets, claim lock, CEO/Owner escalation, bot rules & T&C.\n\n" +
+            "• **Commands:** `/panel`, `/elevate`, `/rules`, `/tac`, `/gstart`, `/greroll`, `/leveladd`, `/help`"
         }
+      };
 
-        if (cat === "setup") {
-          return new EmbedBuilder()
-            .setColor(0x7C3AED)
-            .setAuthor({ name: "Innovexa Studio • Command Hub", iconURL: THUMBNAIL })
-            .setTitle("🦖 Prefix, Dino Economy, Crates & Auctions")
-            .setDescription(
-              `Use slash commands or your server prefix (**\`${activePrefix}\`**) where supported.\n\n` +
-              "**🔤 Prefix & Collection**\n" +
-              "🔹 **`/prefix select`** — *(Owner)* Choose `I`, `In`, `Inx`, `Ins`, `Innovexa`, or `Is`.\n" +
-              `🔹 **\`${activePrefix} hunt\`** / **`/hunt`** — Hunt 30 dinos across 6 tiers (costs 10; gems add rolls).\n` +
-              `🔹 **\`${activePrefix} zoo\`** / **`/zoo [user]`** — View collected dinos, balance, gems, crates & warriors.\n` +
-              `🔹 **\`${activePrefix} team <dinos>\`** / **`/team`** — Set up to **3 active warriors** for battle.\n\n` +
-              "**🧰 Crates, Weapons, Rewards & Auctions**\n" +
-              `🔹 **\`${activePrefix} open <lootbox|weapon>\`** / **`/open`** — Open Lootboxes (gems + dinos) or Weapon Crates.\n` +
-              `🔹 **\`${activePrefix} equip <weapon>\`** / **`/equip`** — Equip a weapon for +ATK, +HP, or +Heal.\n` +
-              `🔹 **\`${activePrefix} daily\`** / **`/daily`** — Claim 24h currency, XP & lootbox reward.\n` +
-              `🔹 **\`${activePrefix} quest\`** / **`/quest`** — Track and auto-claim daily quests.\n` +
-              `🔹 **\`${activePrefix} auction <active|bid>\`** / **`/auction`** — List Rare+ dinos or bid globally.`
-            )
-            .setImage(BANNER)
-            .setFooter({ text: `Active Prefix: "${activePrefix}" • Dino Economy & Auctions` })
-            .setTimestamp();
-        }
+      const overviewEmbed = new EmbedBuilder()
+        .setColor(0x2B2D31)
+        .setTitle(`Hello, I'm ${interaction.client.user.username}`)
+        .setThumbnail(THUMBNAIL)
+        .setDescription(
+          `• **Prefix for this server:** \`${activePrefix}\`\n` +
+          `• **Set prefix with:** \`/prefix select\`\n` +
+          `• **Manage modules with:** \`/module\` (PIN confirmed)\n\n` +
+          "💬 » **General & Info** (`/rules`, `/tac`, `/help`)\n" +
+          "🔨 » **Moderation & AutoMod** (`Auto Ban/Mute/Warn`, `Anti Spam/Links/Chats`)\n" +
+          "⚔️ » **Antinuke & Security** (`Anti Auto Nuke`, `Anti Deletion`, `/setpin`, `/staff`)\n" +
+          "🎫 » **Tickets & Escalation** (`/panel`, `/elevate`, transcripts)\n" +
+          "🔔 » **Welcome & Boost** (`Welcome Auto Msg`, `Goodbye Auto Msg`, `Boost Auto Msg`)\n" +
+          "📌 » **Logging & Tracking** (`Invite Tracker`, `Invite Msg Log`, `Level Auto Msg`)\n" +
+          "🎮 » **Games & Gambling** (`battle`, `coinflip`, `spin`, `mines`, `rps`, `chess`, `uno`, `typingrace`)\n" +
+          "🐾 » **Dino Economy & Auction** (`hunt`, `zoo`, `team`, `open`, `equip`, `daily`, `quest`, `auction`)\n" +
+          "📊 » **Stats & Leaderboards** (`/level`, `/leaderboard`, `/messages`, `/afk`, `/invite`)\n" +
+          "🎁 » **Giveaways & Setup** (`/gstart`, `/greroll`, `/setchannel`, `/setmessage`, `/badword`)"
+        )
+        .setFooter({ text: "Powered by Innovexa Studio" })
+        .setTimestamp();
 
-        if (cat === "stats") {
-          return new EmbedBuilder()
-            .setColor(0x7C3AED)
-            .setAuthor({ name: "Innovexa Studio • Command Hub", iconURL: THUMBNAIL })
-            .setTitle("📊 Levels, Activity, AFK & Invites")
-            .setDescription(
-              "Track progression, chat activity, AFK mentions, and server invites.\n\n" +
-              "🔹 **`/level [user]`** — Check current level, XP, and progress bar.\n" +
-              "🔹 **`/leaderboard [type]`** — View top 10 rankings for **Levels** or **Daily Chat**.\n" +
-              "🔹 **`/messages [user]`** — View all-time, monthly, weekly & daily message counts.\n" +
-              "🔹 **`/afk [reason]`** — Set AFK status and receive missed mention summaries on return.\n" +
-              "🔹 **`/invite [user]`** & **`/invitedashboard [user]`** — Inspect real, fake, and left invites."
-            )
-            .setImage(BANNER)
-            .setFooter({ text: `Active Prefix: "${activePrefix}" • Stats & Invites` })
-            .setTimestamp();
-        }
-
-        if (cat === "games") {
-          return new EmbedBuilder()
-            .setColor(0x7C3AED)
-            .setAuthor({ name: "Innovexa Studio • Command Hub", iconURL: THUMBNAIL })
-            .setTitle("⚔️ Battles, Gambling & Mini-Games")
-            .setDescription(
-              `Play with slash commands or prefix (**\`${activePrefix}\`**).\n\n` +
-              "**🦖 Dinosaur Battles**\n" +
-              `🔹 **\`${activePrefix} battle\`** / **`/battle`** — Normal battle for XP & crate drops.\n` +
-              `🔹 **\`${activePrefix} battle @user <bet>\`** — PvP battle wagering currency.\n\n` +
-              "**🎰 Gambling & Arcade**\n" +
-              `🔹 **\`${activePrefix} coinflip <bet> [heads|tails]\`** / **`/coinflip`** — 50/50 coin bet.\n` +
-              `🔹 **\`${activePrefix} spin <bet>\`** / **`/spin`** — 3-reel dinosaur slot machine.\n` +
-              `🔹 **\`${activePrefix} mines <bet> [bombs]\`** / **`/mines`** — Uncover gems & cash out before hitting a bomb.\n` +
-              `🔹 **\`${activePrefix} rps [@user] [bet]\`** / **`/rps`** — Rock Paper Scissors (bot or friend).\n` +
-              `🔹 **\`${activePrefix} chess [@user] [bet]\`** / **`/chess`** — Chess match via moves like \`e2 e4\`.\n` +
-              `🔹 **\`${activePrefix} uno [@user] [bet]\`** / **`/uno`** — Button-controlled UNO card match.\n` +
-              `🔹 **\`${activePrefix} typingrace <bet>\`** / **`/typingrace`** — Solo word race; each word adds +0.25x, 1 mistake loses all.\n` +
-              "🔹 **`/tictactoe`**, **`/guess`**, **`/wordle`**, **`/snake`**, **`/howgay`** — Classic mini-games & fun."
-            )
-            .setImage(BANNER)
-            .setFooter({ text: `Active Prefix: "${activePrefix}" • Battles & Games` })
-            .setTimestamp();
-        }
-
-        if (cat === "mod") {
-          return new EmbedBuilder()
-            .setColor(0xEF4444)
-            .setAuthor({ name: "Innovexa Studio • Command Hub", iconURL: THUMBNAIL })
-            .setTitle("🛡️ Staff, Security PIN & Moderation")
-            .setDescription(
-              "Role hierarchy, per-server owner PIN lock, moderation, and giveaways.\n\n" +
-              "**🔐 Owner Security & Staff Hierarchy**\n" +
-              "🔹 **`/setpin [pin] [old_pin]`** — *(Owner)* Set or rotate your server's 2FA PIN.\n" +
-              "🔹 **`/unlock [pin]`** & **`/lock`** — *(Owner)* Unlock a 10-min major-action session or lock now.\n" +
-              "🔹 **`/staff <add|remove|linkrole|list>`** — *(Owner)* Manage CEO, Admins, Manager, Mods & Support.\n\n" +
-              "**⚙️ Channels, AutoMod & Moderation**\n" +
-              "🔹 **`/setchannel`** & **`/setmessage`** — *(Admin)* Configure feature channels & templates.\n" +
-              "🔹 **`/badword <add|remove|list>`** — *(Admin)* Manage `warn`, `mute`, and `ban` AutoMod filters.\n" +
-              `🔹 **\`${activePrefix} warn|mute|ban @user <reason>\`** — Quick prefix moderation.\n` +
-              "🔹 **`/warn`**, **`/warnlist`**, **`/removewarn`**, **`/clearwarn`**, **`/mute`**, **`/unmute`**, **`/mutehistory`**\n" +
-              "🔹 **`/ban`**, **`/unban`**, **`/banhistory`**, **`/leveladd`**, **`/gstart`**, **`/greroll`**"
-            )
-            .setImage(BANNER)
-            .setFooter({ text: `Active Prefix: "${activePrefix}" • Staff & Security` })
-            .setTimestamp();
-        }
-
-        return new EmbedBuilder()
-          .setColor(0x7C3AED)
-          .setAuthor({ name: "Innovexa Studio • Command Hub", iconURL: THUMBNAIL })
-          .setTitle("📖 Innovexa Studio — Command Directory")
-          .setDescription(
-            `Current Server Prefix: **\`${activePrefix}\`** • Slash (**\`/\`**) & Prefix commands supported.\n\n` +
-            "Select a category from the dropdown below to view every command in detail:\n\n" +
-            "• **🌐 General & Info** — Rules, T&C, ticket panel & `/elevate`\n" +
-            "• **🦖 Dino Economy & Auctions** — `/prefix select`, hunt, zoo, warriors, crates, daily, quests & auctions\n" +
-            "• **⚔️ Battles & Games** — Normal & bet battles, coinflip, spin, mines, RPS, chess, UNO & typing race\n" +
-            "• **📊 Stats & Invites** — Levels, leaderboards, message stats, AFK & invite tracking\n" +
-            "• **🛡️ Staff & Security** — Owner PIN (`/setpin`, `/unlock`, `/lock`), staff hierarchy, AutoMod & moderation"
-          )
-          .setImage(BANNER)
-          .setFooter({ text: "Use the dropdown menu below to switch categories" })
-          .setTimestamp();
-      }
-
-      const menu = new StringSelectMenuBuilder()
-        .setCustomId("help_menu")
-        .setPlaceholder("Choose a command category...")
+      const moduleMenu = new StringSelectMenuBuilder()
+        .setCustomId("help_module_select")
+        .setPlaceholder("↳ Select a module to see")
         .addOptions([
-          { label: "Overview", description: "Main hub & category summary", emoji: "📖", value: "overview" },
-          { label: "General & Info", description: "Rules, T&C, ticket panel & elevate", emoji: "🌐", value: "info" },
-          { label: "Dino Economy & Auctions", description: "Prefix, hunt, zoo, warriors, crates & auctions", emoji: "🦖", value: "setup" },
-          { label: "Battles & Games", description: "Battles, coinflip, spin, mines, RPS, chess, UNO & typing race", emoji: "⚔️", value: "games" },
-          { label: "Stats & Invites", description: "Levels, leaderboards, messages, AFK & invites", emoji: "📊", value: "stats" },
-          { label: "Staff & Security", description: "Owner PIN, staff roles, AutoMod & moderation", emoji: "🛡️", value: "mod" }
+          { label: "AutoMod & Protection", value: "mod_auto", emoji: "🔨", description: "Auto ban/mute/warn, anti spam/links/chats" },
+          { label: "Antinuke & Deletion Guard", value: "antinuke_mod", emoji: "⚔️", description: "Dual punishment & log channel alerts" },
+          { label: "Automated Msgs & Tracking", value: "auto_msgs", emoji: "🔔", description: "Invites, welcome, goodbye, boost & level msgs" },
+          { label: "Dino Economy & Games", value: "economy_games", emoji: "🦖", description: "Hunt, zoo, auctions, battles & mini-games" },
+          { label: "Tickets, Rules & Giveaways", value: "tickets_info", emoji: "🎫", description: "Tickets, /elevate, /rules, /tac & giveaways" }
         ]);
 
-      const selectRow = new ActionRowBuilder().addComponents(menu);
+      const categoryMenu = new StringSelectMenuBuilder()
+        .setCustomId("help_category_select")
+        .setPlaceholder("↳ Select a category to see")
+        .addOptions([
+          { label: "Overview", value: "overview", emoji: "📖", description: "Main directory overview" },
+          { label: "General & Info", value: "info", emoji: "🌐", description: "Rules, T&C, help & tickets" },
+          { label: "Setup & Modules", value: "setup", emoji: "⚙️", description: "/module, /prefix, /setpin, /staff & channels" },
+          { label: "Stats & Invites", value: "stats", emoji: "📊", description: "Levels, leaderboards, messages, AFK & invites" },
+          { label: "Battles & Games", value: "games", emoji: "🎮", description: "Battles, gambling, RPS, chess, UNO & typingrace" },
+          { label: "Staff & Moderation", value: "mod", emoji: "🛡️", description: "Warns, mutes, bans, badwords & giveaways" }
+        ]);
 
-      const helpMessage = await interaction.reply({
-        embeds: [getHelpEmbed(selectedCategory)],
-        components: [selectRow],
+      const row1 = new ActionRowBuilder().addComponents(moduleMenu);
+      const row2 = new ActionRowBuilder().addComponents(categoryMenu);
+
+      const helpMsg = await interaction.reply({
+        embeds: [overviewEmbed],
+        components: [row1, row2],
         fetchReply: true
       });
 
-      const collector = helpMessage.createMessageComponentCollector({
-        filter: (i) => i.user.id === interaction.user.id,
+      const collector = helpMsg.createMessageComponentCollector({
+        filter: i => i.user.id === interaction.user.id,
         time: 5 * 60 * 1000
       });
 
-      collector.on("collect", async (i) => {
-        if (i.isStringSelectMenu() && i.customId === "help_menu") {
-          await i.update({
-            embeds: [getHelpEmbed(i.values[0])],
-            components: [selectRow]
-          }).catch(() => {});
+      collector.on("collect", async i => {
+        if (i.customId === "help_module_select") {
+          const picked = HELP_MODULES[i.values[0]];
+          if (!picked) return;
+          const modEmbed = new EmbedBuilder()
+            .setColor(0x7C3AED)
+            .setTitle(picked.title)
+            .setDescription(picked.desc)
+            .setFooter({ text: `Prefix: "${activePrefix}" • Powered by Innovexa Studio` })
+            .setTimestamp();
+          await i.update({ embeds: [modEmbed], components: [row1, row2] }).catch(() => {});
+        } else if (i.customId === "help_category_select") {
+          const val = i.values[0];
+          if (val === "overview") {
+            await i.update({ embeds: [overviewEmbed], components: [row1, row2] }).catch(() => {});
+          } else {
+            const matchedKey = val === "info" ? "tickets_info"
+              : val === "setup" ? "antinuke_mod"
+              : val === "stats" ? "auto_msgs"
+              : val === "games" ? "economy_games"
+              : "mod_auto";
+            const picked = HELP_MODULES[matchedKey];
+            const catEmbed = new EmbedBuilder()
+              .setColor(0x7C3AED)
+              .setTitle(picked.title)
+              .setDescription(picked.desc)
+              .setFooter({ text: `Category: ${val} • Powered by Innovexa Studio` })
+              .setTimestamp();
+            await i.update({ embeds: [catEmbed], components: [row1, row2] }).catch(() => {});
+          }
         }
       });
 
       collector.on("end", async () => {
-        const disabledRow = new ActionRowBuilder().addComponents(
-          menu.setDisabled(true)
-        );
-        await helpMessage.edit({ components: [disabledRow] }).catch(() => {});
+        await helpMsg.edit({
+          components: [
+            new ActionRowBuilder().addComponents(moduleMenu.setDisabled(true)),
+            new ActionRowBuilder().addComponents(categoryMenu.setDisabled(true))
+          ]
+        }).catch(() => {});
       });
-
       return;
     }
-
     /* --- LEVEL --- */
     if (commandName === "level") {
       const targetUser = interaction.options.getUser("user") || interaction.user;
@@ -4468,6 +4523,20 @@ if (commandName === "prefix") {
   ========================================================= */
   if (interaction.isStringSelectMenu()) {
 
+/* --- MODULE SELECTOR --- */     
+if (interaction.customId === "module_select_menu") {
+      if (!isServerOwner(interaction.user, interaction.guild)) {
+        return interaction.reply({ content: "❌ Server Owner only.", flags: MessageFlags.Ephemeral });
+      }
+      const key = `${interaction.guildId}:${interaction.user.id}`;
+      const state = pendingModuleSelections.get(key) || { mode: "multi", selected: [], action: "activate" };
+      state.selected = interaction.values;
+      pendingModuleSelections.set(key, state);
+
+      const names = state.selected.map(k => `**${MODULE_CATALOG[k]?.label || k}**`).join(", ");
+      return interaction.reply({ content: `📌 Selected (${state.selected.length}): ${names}. Click **Activate (PIN)** or **Turn Off (PIN)** to confirm.`, flags: MessageFlags.Ephemeral });
+    }
+     
 /* --- PREFIX SELECTOR --- */
 if (interaction.customId === "prefix_select_menu") {
       if (interaction.user.id !== interaction.guild?.ownerId) {
@@ -4763,6 +4832,42 @@ if (interaction.customId === "prefix_select_menu") {
      VOICE CONTROL PANEL: MODAL SUBMISSIONS
   ========================================================= */
   if (interaction.isModalSubmit()) {
+
+if (interaction.customId === "module_pin_confirm_modal") {
+      if (!isServerOwner(interaction.user, interaction.guild)) {
+        return interaction.reply({ content: "❌ Server Owner only.", flags: MessageFlags.Ephemeral });
+      }
+      const pinVal = interaction.fields.getTextInputValue("owner_pin_input");
+      if (!verifyGuildOwnerPin(interaction.guildId, pinVal)) {
+        return interaction.reply({ content: "❌ Invalid Owner PIN. No changes applied.", flags: MessageFlags.Ephemeral });
+      }
+
+      const key = `${interaction.guildId}:${interaction.user.id}`;
+      const state = pendingModuleSelections.get(key);
+      if (!state || !state.selected?.length) {
+        return interaction.reply({ content: "⚠️ No modules selected.", flags: MessageFlags.Ephemeral });
+      }
+
+      const mods = getGuildModules(interaction.guildId);
+      const enableVal = state.action === "activate";
+      for (const mKey of state.selected) mods[mKey] = enableVal;
+      saveServerConfigs();
+
+      const appliedLabels = state.selected.map(k => `**${MODULE_CATALOG[k]?.label || k}**`).join(", ");
+      const updateCh = getModuleUpdateChannel(interaction.guild, "audit");
+      if (updateCh) {
+        updateCh.send(`🧩 **Modules ${enableVal ? "Activated" : "Turned Off"}** by ${interaction.user}: ${appliedLabels}`).catch(() => {});
+      }
+
+      state.selected = [];
+      pendingModuleSelections.set(key, state);
+
+      return interaction.reply({
+        content: `✅ **PIN Verified!** ${enableVal ? "Activated" : "Turned off"}: ${appliedLabels}.`,
+        flags: MessageFlags.Ephemeral
+      });
+    }
+     
     const channel = interaction.member.voice.channel;
     if (!channel || !activeTempVoiceChannels.has(channel.id)) {
       return interaction.reply({ content: "❌ You are no longer in this voice channel.", flags: MessageFlags.Ephemeral });
@@ -4851,6 +4956,45 @@ if (interaction.customId === "prefix_select_menu") {
   ========================= */
   if (interaction.isButton()) {
 
+/* --- MODULE TOGGLE MODE --- */
+if (interaction.customId === "module_toggle_mode") {
+      if (!isServerOwner(interaction.user, interaction.guild)) {
+        return interaction.reply({ content: "❌ Server Owner only.", flags: MessageFlags.Ephemeral });
+      }
+      const key = `${interaction.guildId}:${interaction.user.id}`;
+      const state = pendingModuleSelections.get(key) || { mode: "multi", selected: [], action: "activate" };
+      state.mode = state.mode === "multi" ? "single" : "multi";
+      if (state.mode === "single" && state.selected.length > 1) state.selected = [state.selected[0]];
+      pendingModuleSelections.set(key, state);
+      return interaction.reply({ content: `🔄 Mode switched to **${state.mode === "multi" ? "Multiple Select" : "Single Select"}**. Run \`/module\` again to refresh.`, flags: MessageFlags.Ephemeral });
+    }
+
+    if (interaction.customId === "module_confirm_activate" || interaction.customId === "module_confirm_deactivate") {
+      if (!isServerOwner(interaction.user, interaction.guild)) {
+        return interaction.reply({ content: "❌ Server Owner only.", flags: MessageFlags.Ephemeral });
+      }
+      const key = `${interaction.guildId}:${interaction.user.id}`;
+      const state = pendingModuleSelections.get(key);
+      if (!state || !state.selected?.length) {
+        return interaction.reply({ content: "⚠️ Select at least one module from the dropdown first.", flags: MessageFlags.Ephemeral });
+      }
+      state.action = interaction.customId === "module_confirm_activate" ? "activate" : "deactivate";
+      pendingModuleSelections.set(key, state);
+
+      const modal = new ModalBuilder()
+        .setCustomId("module_pin_confirm_modal")
+        .setTitle(state.action === "activate" ? "Confirm Module Activation" : "Confirm Module Deactivation");
+
+      const pinInput = new TextInputBuilder()
+        .setCustomId("owner_pin_input")
+        .setLabel("Enter Your Owner Security PIN")
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true);
+
+      modal.addComponents(new ActionRowBuilder().addComponents(pinInput));
+      return interaction.showModal(modal);
+    }
+     
     /* --- CLAIM TICKET (OPEN TO ANY STAFF, LOCKED TO OTHERS AFTER CLAIM EXCEPT OWNER) --- */
     if (interaction.customId === "claim_ticket") {
       if (!canManageTickets(interaction.member)) {
@@ -5353,67 +5497,73 @@ client.on("guildMemberAdd", async (member) => {
   const cfg = getGuildConfig(member.guild.id);
 
   // 1. Invite Tracking
-  const guildInvites = await member.guild.invites.fetch().catch(() => {});
-  if (guildInvites) {
-    const cached = inviteCache.get(member.guild.id);
-    let usedInvite = null;
+  if (isModuleEnabled(member.guild.id, "invite_tracker")) {
+    const guildInvites = await member.guild.invites.fetch().catch(() => {});
+    if (guildInvites) {
+      const cached = inviteCache.get(member.guild.id);
+      let usedInvite = null;
 
-    guildInvites.forEach((inv) => {
-      const oldUses = cached?.get(inv.code) || 0;
-      if (inv.uses > oldUses) {
-        usedInvite = inv;
-      }
-    });
-
-    const newCache = new Map();
-    guildInvites.forEach((inv) => {
-      newCache.set(inv.code, inv.uses);
-    });
-    inviteCache.set(member.guild.id, newCache);
-
-    if (usedInvite && usedInvite.inviter) {
-      const inviterId = usedInvite.inviter.id;
-
-      if (!invites[inviterId]) {
-        invites[inviterId] = createInviteData();
-      }
-
-      const data = invites[inviterId];
-      const accountAge = Date.now() - member.user.createdTimestamp;
-      const isFake = accountAge < 7 * 24 * 60 * 60 * 1000;
-
-      data.total = (data.total || 0) + 1;
-
-      if (isFake) {
-        data.fake = (data.fake || 0) + 1;
-      } else {
-        data.current = (data.current || 0) + 1;
-      }
-
-      if (!Array.isArray(data.history)) {
-        data.history = [];
-      }
-
-      data.history.push({
-        user: member.id,
-        inviter: inviterId,
-        time: Date.now(),
-        type: isFake ? "fake" : "real"
+      guildInvites.forEach((inv) => {
+        const oldUses = cached?.get(inv.code) || 0;
+        if (inv.uses > oldUses) {
+          usedInvite = inv;
+        }
       });
 
-      const logChannel = cfg.channels.invite ? client.channels.cache.get(cfg.channels.invite) : null;
-      if (logChannel) {
-        const inviterUser = client.users.cache.get(inviterId) || `<@${inviterId}>`;
-        logChannel.send(
-          `👤 ${inviterUser} invited **${member.user.tag}** (${member}) to the server and now has **${data.current}** invite(s)! ${isFake ? "⚠️ *(Suspected Fake Account)*" : ""}`
-        ).catch(console.error);
-      }
+      const newCache = new Map();
+      guildInvites.forEach((inv) => {
+        newCache.set(inv.code, inv.uses);
+      });
+      inviteCache.set(member.guild.id, newCache);
 
-      saveInvites();
+      if (usedInvite && usedInvite.inviter) {
+        const inviterId = usedInvite.inviter.id;
+
+        if (!invites[inviterId]) {
+          invites[inviterId] = createInviteData();
+        }
+
+        const data = invites[inviterId];
+        const accountAge = Date.now() - member.user.createdTimestamp;
+        const isFake = accountAge < 7 * 24 * 60 * 60 * 1000;
+
+        data.total = (data.total || 0) + 1;
+
+        if (isFake) {
+          data.fake = (data.fake || 0) + 1;
+        } else {
+          data.current = (data.current || 0) + 1;
+        }
+
+        if (!Array.isArray(data.history)) {
+          data.history = [];
+        }
+
+        data.history.push({
+          user: member.id,
+          inviter: inviterId,
+          time: Date.now(),
+          type: isFake ? "fake" : "real"
+        });
+
+        if (isModuleEnabled(member.guild.id, "invite_msg_log")) {
+          const logChannel = getModuleUpdateChannel(member.guild, "invite");
+          if (logChannel) {
+            const inviterUser = client.users.cache.get(inviterId) || `<@${inviterId}>`;
+            logChannel.send(
+              `👤 ${inviterUser} invited **${member.user.tag}** (${member}) to the server and now has **${data.current}** invite(s)! ${isFake ? "⚠️ *(Suspected Fake Account)*" : ""}`
+            ).catch(console.error);
+          }
+        }
+
+        saveInvites();
+      }
     }
   }
 
   // 2. Custom Welcome Message
+  if (!isModuleEnabled(member.guild.id, "welcome_auto_msg")) return;
+
   const welcomeChannel = cfg.channels.welcome
     ? await client.channels.fetch(cfg.channels.welcome).catch(() => null)
     : null;
@@ -5444,6 +5594,7 @@ client.on("guildMemberAdd", async (member) => {
   welcomeChannel.send({ content: `${member}`, embeds: [embed] }).catch(() => {});
 });
 
+   
 /* =========================
    INVITE TRACKING REMOVE & GOODBYE
 ========================= */
@@ -5451,7 +5602,7 @@ client.on("guildMemberRemove", async (member) => {
   const cfg = getGuildConfig(member.guild.id);
   const memberId = member.id || member.user?.id;
 
-  if (memberId) {
+  if (memberId && isModuleEnabled(member.guild.id, "invite_tracker")) {
     for (const inviterId in invites) {
       if (!invites[inviterId]) continue;
 
@@ -5475,12 +5626,14 @@ client.on("guildMemberRemove", async (member) => {
           data.left = (data.left || 0) + 1;
         }
 
-        const logChannel = cfg.channels.invite ? client.channels.cache.get(cfg.channels.invite) : null;
-        if (logChannel) {
-          const username = member.user?.tag || member.displayName || "An unknown user";
-          logChannel.send(
-            `❌ **${username}** left the server. They were invited by <@${inviterId}>, whose remaining invite count is now **${data.current}**.`
-          ).catch(console.error);
+        if (isModuleEnabled(member.guild.id, "invite_msg_log")) {
+          const logChannel = getModuleUpdateChannel(member.guild, "invite");
+          if (logChannel) {
+            const username = member.user?.tag || member.displayName || "An unknown user";
+            logChannel.send(
+              `❌ **${username}** left the server. They were invited by <@${inviterId}>, whose remaining invite count is now **${data.current}**.`
+            ).catch(console.error);
+          }
         }
 
         data.history.splice(index, 1);
@@ -5492,6 +5645,8 @@ client.on("guildMemberRemove", async (member) => {
   }
 
   // Custom Goodbye Message
+  if (!isModuleEnabled(member.guild.id, "goodbye_auto_msg")) return;
+
   const goodbyeChannel = cfg.channels.goodbye
     ? await client.channels.fetch(cfg.channels.goodbye).catch(() => null)
     : null;
@@ -5527,6 +5682,8 @@ client.on("guildMemberRemove", async (member) => {
 ========================= */
 client.on("guildMemberUpdate", async (oldMember, newMember) => {
   if (!oldMember.premiumSince && newMember.premiumSince) {
+    if (!isModuleEnabled(newMember.guild.id, "boost_auto_msg")) return;
+
     const cfg = getGuildConfig(newMember.guild.id);
     const channel = cfg.channels.boost
       ? await client.channels.fetch(cfg.channels.boost).catch(() => null)
@@ -5551,10 +5708,7 @@ client.on("guildMemberUpdate", async (oldMember, newMember) => {
       })
       .setTimestamp();
 
-    channel.send({
-      content: `🎉 ${newMember} just boosted the server!`,
-      embeds: [embed]
-    }).catch(() => {});
+    channel.send({ content: `🎉 ${newMember} just boosted the server!`, embeds: [embed] }).catch(() => {});
   }
 });
 
@@ -5667,6 +5821,7 @@ client.on("voiceStateUpdate", async (oldState, newState) => {
 ========================= */
 client.on("channelDelete", async (channel) => {
   if (!channel.guild) return;
+  if (!isModuleEnabled(channel.guild.id, "anti_auto_nuke") && !isModuleEnabled(channel.guild.id, "anti_auto_deletion_roles_channels")) return;
 
   try {
     const fetchedLogs = await channel.guild.fetchAuditLogs({
@@ -5680,7 +5835,7 @@ client.on("channelDelete", async (channel) => {
 
     const count = recordNukeAction(entry.executor.id, "channelDeletes");
     if (count >= NUKE_LIMITS.CHANNEL_DELETE) {
-      await triggerNukeDefense(channel.guild, entry.executor, "Channel Deletions", count);
+      await punishNukeActors(channel.guild, entry.executor, "Channel Deletions", count);
     }
   } catch (err) {
     console.error("Error inspecting channelDelete audit log:", err);
@@ -5689,6 +5844,7 @@ client.on("channelDelete", async (channel) => {
 
 client.on("roleDelete", async (role) => {
   if (!role.guild) return;
+  if (!isModuleEnabled(role.guild.id, "anti_auto_nuke") && !isModuleEnabled(role.guild.id, "anti_auto_deletion_roles_channels")) return;
 
   try {
     const fetchedLogs = await role.guild.fetchAuditLogs({
@@ -5702,7 +5858,7 @@ client.on("roleDelete", async (role) => {
 
     const count = recordNukeAction(entry.executor.id, "roleDeletes");
     if (count >= NUKE_LIMITS.ROLE_DELETE) {
-      await triggerNukeDefense(role.guild, entry.executor, "Role Deletions", count);
+      await punishNukeActors(role.guild, entry.executor, "Role Deletions", count);
     }
   } catch (err) {
     console.error("Error inspecting roleDelete audit log:", err);
@@ -5710,6 +5866,8 @@ client.on("roleDelete", async (role) => {
 });
 
 client.on("guildBanAdd", async (ban) => {
+  if (!isModuleEnabled(ban.guild.id, "anti_auto_nuke")) return;
+
   try {
     const fetchedLogs = await ban.guild.fetchAuditLogs({
       limit: 1,
@@ -5722,13 +5880,14 @@ client.on("guildBanAdd", async (ban) => {
 
     const count = recordNukeAction(entry.executor.id, "memberBans");
     if (count >= NUKE_LIMITS.MEMBER_BAN) {
-      await triggerNukeDefense(ban.guild, entry.executor, "Mass Member Bans", count);
+      await punishNukeActors(ban.guild, entry.executor, "Mass Member Bans", count);
     }
   } catch (err) {
     console.error("Error inspecting guildBanAdd audit log:", err);
   }
 });
 
+   
 /* =========================
    AUDIT LOGS: MESSAGE DELETE
 ========================= */
