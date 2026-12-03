@@ -30,7 +30,7 @@ require("dotenv").config();
         if (typeof arg === "object" && arg !== null) {
           try {
             return JSON.parse(clean(JSON.stringify(arg)));
-          } catch () {
+          } catch {
             return arg;
           }
         }
