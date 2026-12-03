@@ -200,6 +200,75 @@ function saveServerConfigs() {
   fs.writeFileSync("./server_configs.json", JSON.stringify(serverConfigs, null, 2));
 }
 
+/* =========================================================
+   NEW FEATURE: /MODULE MANAGER (SINGLE/MULTI SELECT + PIN)
+========================================================= */
+const MODULE_CATALOG = {
+  auto_ban: { label: "Auto Ban", group: "AutoMod & Protection", desc: "Automatically bans users matching Tier 3 ban words or severe abuse." },
+  auto_mute: { label: "Auto Mute", group: "AutoMod & Protection", desc: "Automatically times out users matching Tier 2 mute words or spam." },
+  auto_warning: { label: "Auto Warning", group: "AutoMod & Protection", desc: "Automatically warns users matching Tier 1 warn words or rule triggers." },
+  anti_auto_ban: { label: "Anti Auto Ban", group: "AutoMod & Protection", desc: "Protects staff/whitelisted members from automated ban triggers." },
+  anti_auto_mute: { label: "Anti Auto Mute", group: "AutoMod & Protection", desc: "Protects staff/whitelisted members from automated mute triggers." },
+  anti_auto_warning: { label: "Anti Auto Warning", group: "AutoMod & Protection", desc: "Protects staff/whitelisted members from automated warning triggers." },
+  anti_auto_nuke: { label: "Anti Auto Nuke", group: "Anti-Nuke & Security", desc: "Stops mass channel/role deletions & bans; punishes trigger user & bot executor." },
+  anti_chats: { label: "Anti Chats", group: "AutoMod & Protection", desc: "Deletes messages in channels marked with [CHAT_LOCKED] for non-staff." },
+  anti_spam: { label: "Anti Spam", group: "AutoMod & Protection", desc: "Detects and mutes rapid duplicate/burst messages." },
+  anti_links: { label: "Anti Links", group: "AutoMod & Protection", desc: "Deletes unauthorized links and Discord invites from non-staff." },
+  anti_auto_deletion_roles_channels: { label: "Anti Auto Deletion (Roles & Channels)", group: "Anti-Nuke & Security", desc: "Enforces anti-nuke & logs role/channel deletions to update channel." },
+  invite_tracker: { label: "Invite Tracker", group: "Automated Messages & Logs", desc: "Tracks real, fake, and left invites when members join or leave." },
+  invite_msg_log: { label: "Invite Msg Log", group: "Automated Messages & Logs", desc: "Sends automated invite join/leave log messages to the update/log channel." },
+  boost_auto_msg: { label: "Boost Auto Msg", group: "Automated Messages & Logs", desc: "Automatically sends a boost thank-you message when someone boosts." },
+  welcome_auto_msg: { label: "Welcome Auto Msg", group: "Automated Messages & Logs", desc: "Automatically sends a welcome message when a new member joins." },
+  goodbye_auto_msg: { label: "Goodbye Auto Msg", group: "Automated Messages & Logs", desc: "Automatically sends a goodbye message when a member leaves." },
+  level_auto_msg: { label: "Level Auto Msg", group: "Automated Messages & Logs", desc: "Automatically announces level-ups when members gain XP." }
+};
+
+function getDefaultModules() {
+  const obj = {};
+  for (const key of Object.keys(MODULE_CATALOG)) {
+    obj[key] = true;
+  }
+  return obj;
+}
+
+function getGuildModules(guildId) {
+  const cfg = getGuildConfig(guildId);
+  if (!cfg.modules || typeof cfg.modules !== "object") {
+    cfg.modules = getDefaultModules();
+    saveServerConfigs();
+  } else {
+    cfg.modules = { ...getDefaultModules(), ...cfg.modules };
+  }
+  return cfg.modules;
+}
+
+function isModuleEnabled(guildId, moduleKey) {
+  if (!guildId) return true;
+  const mods = getGuildModules(guildId);
+  return mods[moduleKey] !== false;
+}
+
+function getModuleUpdateChannel(guild, preferredKey = null) {
+  if (!guild) return null;
+  const cfg = getGuildConfig(guild.id);
+  const chIds = [
+    preferredKey ? cfg.channels?.[preferredKey] : null,
+    cfg.channels?.antinuke,
+    cfg.channels?.audit,
+    cfg.channels?.invite,
+    cfg.channels?.welcome
+  ].filter(Boolean);
+
+  for (const id of chIds) {
+    const ch = guild.channels.cache.get(id);
+    if (ch && ch.isTextBased()) return ch;
+  }
+  return null;
+}
+
+const pendingModuleSelections = new Map();
+const spamTracker = new Map();
+
 function formatTemplate(template, { member, guild, level }) {
   const userObj = member?.user || member;
   return String(template || "")
@@ -544,6 +613,47 @@ async function triggerNukeDefense(guild, executor, actionName, count) {
     }
   } catch (err) {
     console.error("Anti-nuke defense execution failed (check bot role hierarchy):", err);
+  }
+}
+
+async function punishNukeActors(guild, triggerUser, actionName, count) {
+  const targets = [];
+  if (triggerUser && triggerUser.id !== guild.ownerId && triggerUser.id !== client.user.id) {
+    targets.push(triggerUser);
+  }
+  if (triggerUser?.bot && triggerUser.id !== client.user.id && !targets.some(t => t.id === triggerUser.id)) {
+    targets.push(triggerUser);
+  }
+
+  const results = [];
+  for (const actor of targets) {
+    const targetMember = await guild.members.fetch(actor.id).catch(() => null);
+    let actionTaken = "Ban attempted";
+    try {
+      await guild.members.ban(actor.id, { reason: `[ANTI-NUKE] ${actionName} (${count} in 10s)` });
+      actionTaken = "🔨 Banned";
+    } catch {
+      if (targetMember?.moderatable) {
+        await targetMember.timeout(28 * 24 * 60 * 60 * 1000, `[ANTI-NUKE] ${actionName}`).catch(() => {});
+        actionTaken = "🔇 Muted (28d)";
+      } else {
+        actionTaken = "⚠️ Failed (check bot role hierarchy)";
+      }
+    }
+    results.push(`• ${actor} (\`${actor.id}\`${actor.bot ? " • BOT" : ""}) → **${actionTaken}**`);
+  }
+
+  const updateChannel = getModuleUpdateChannel(guild, "antinuke");
+  if (updateChannel && results.length > 0) {
+    const embed = new EmbedBuilder()
+      .setColor(0xFF0000)
+      .setTitle("🚨 Anti-Nuke Enforcement Report")
+      .setDescription(
+        `**Event:** ${actionName} (\`${count}\` within 10s)\n` +
+        `**Punished Accounts (Trigger & Bot):**\n${results.join("\n")}`
+      )
+      .setTimestamp();
+    await updateChannel.send({ content: `<@${guild.ownerId}>`, embeds: [embed] }).catch(() => {});
   }
 }
 
@@ -2039,6 +2149,10 @@ new SlashCommandBuilder()
     .setName("typingrace")
     .setDescription("Singleplayer Typing Race: each word multiplies payout; 1 mistake loses all!")
     .addIntegerOption(o => o.setName("bet").setDescription("Entry bet amount").setRequired(true)),
+
+new SlashCommandBuilder()
+    .setName("module")
+    .setDescription("Manage server protection, anti-nuke, and automated message modules (Owner Only)"),
    
   new SlashCommandBuilder()
     .setName("leaderboard")
@@ -2499,6 +2613,8 @@ if (commandName === "prefix") {
       return interaction.reply({ embeds: [embed], components: [new ActionRowBuilder().addComponents(select)], ephemeral: true });
     }
 
+
+     
     /* --- HUNT / ZOO / TEAM / OPEN / EQUIP / DAILY / QUEST / AUCTION --- */ 
     if (commandName === "hunt") {
       const res = performHunt(interaction.user.id);
