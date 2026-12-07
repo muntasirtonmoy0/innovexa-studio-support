@@ -178,9 +178,12 @@ function getGuildConfig(guildId) {
   if (!guildId) return DEFAULT_GUILD_CONFIG;
   if (!serverConfigs[guildId]) {
     serverConfigs[guildId] = JSON.parse(JSON.stringify(DEFAULT_GUILD_CONFIG));
+    serverConfigs[guildId].autoResponders = [];
+    serverConfigs[guildId].autoReactors = [];
     saveServerConfigs();
   } else {
     serverConfigs[guildId] = {
+      ...serverConfigs[guildId],
       channels: { ...DEFAULT_GUILD_CONFIG.channels, ...(serverConfigs[guildId].channels || {}) },
       messages: { ...DEFAULT_GUILD_CONFIG.messages, ...(serverConfigs[guildId].messages || {}) },
       staff: {
@@ -190,7 +193,9 @@ function getGuildConfig(guildId) {
       security: {
         pinSalt: serverConfigs[guildId].security?.pinSalt || null,
         pinHash: serverConfigs[guildId].security?.pinHash || null
-      }
+      },
+      autoResponders: Array.isArray(serverConfigs[guildId].autoResponders) ? serverConfigs[guildId].autoResponders : [],
+      autoReactors: Array.isArray(serverConfigs[guildId].autoReactors) ? serverConfigs[guildId].autoReactors : []
     };
   }
   return serverConfigs[guildId];
@@ -204,6 +209,8 @@ function saveServerConfigs() {
    NEW FEATURE: /MODULE MANAGER (SINGLE/MULTI SELECT + PIN)
 ========================================================= */
 const MODULE_CATALOG = {
+  auto_responder: { label: "Auto Responder", group: "Automated Messages & Logs", desc: "Automatically replies when a message matches a configured server trigger." },
+  auto_reactor: { label: "Auto Reactor", group: "Automated Messages & Logs", desc: "Automatically reacts with a configured emoji when a trigger is matched." },
   auto_ban: { label: "Auto Ban", group: "AutoMod & Protection", desc: "Automatically bans users matching Tier 3 ban words or severe abuse." },
   auto_mute: { label: "Auto Mute", group: "AutoMod & Protection", desc: "Automatically times out users matching Tier 2 mute words or spam." },
   auto_warning: { label: "Auto Warning", group: "AutoMod & Protection", desc: "Automatically warns users matching Tier 1 warn words or rule triggers." },
@@ -318,6 +325,33 @@ function buildModulePanelPayload(guildId, state) {
     components: [new ActionRowBuilder().addComponents(selectMenu), btnRow],
     flags: MessageFlags.Ephemeral
   };
+}
+
+/* =========================================================
+   AUTO RESPONDER & AUTO REACTOR HELPERS
+========================================================= */
+function matchesCustomTrigger(content, trigger, matchType = "contains") {
+  if (!content || !trigger) return false;
+  const text = content.toLowerCase().trim();
+  const trig = trigger.toLowerCase().trim();
+  if (!trig) return false;
+
+  if (matchType === "exact") {
+    return text === trig;
+  }
+  if (trig.includes(" ")) {
+    return text.includes(trig);
+  }
+  const escaped = trig.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const regex = new RegExp(`(^|[^a-zA-Z0-9_])${escaped}(?=[^a-zA-Z0-9_]|$)`, "i");
+  return regex.test(text);
+}
+
+function parseEmojiForReact(rawEmoji) {
+  const clean = String(rawEmoji || "").trim();
+  const customMatch = clean.match(/^<a?:([a-zA-Z0-9_]+):(\d+)>$/);
+  if (customMatch) return customMatch[2]; // Discord.js message.react() accepts the custom emoji ID
+  return clean;
 }
 
 function formatTemplate(template, { member, guild, level }) {
@@ -2204,6 +2238,98 @@ new SlashCommandBuilder()
 new SlashCommandBuilder()
     .setName("module")
     .setDescription("Manage server protection, anti-nuke, and automated message modules (Owner Only)"),
+
+   new SlashCommandBuilder()
+    .setName("autoresponder")
+    .setDescription("Manage per-server Auto Responder triggers and replies (Admin Only)")
+    .addSubcommand(sub =>
+      sub.setName("add")
+        .setDescription("Add or update an auto-response trigger for this server")
+        .addStringOption(o => o.setName("trigger").setDescription("Trigger word or phrase").setRequired(true))
+        .addStringOption(o => o.setName("response").setDescription("Reply text ({user}, {username}, {server})").setRequired(true))
+        .addStringOption(o =>
+          o.setName("match")
+            .setDescription("How to match the trigger (default: Contains)")
+            .setRequired(false)
+            .addChoices(
+              { name: "Contains Word/Phrase", value: "contains" },
+              { name: "Exact Message Match", value: "exact" }
+            )
+        )
+    )
+    .addSubcommand(sub =>
+      sub.setName("remove")
+        .setDescription("Remove an auto-response trigger")
+        .addStringOption(o => o.setName("trigger").setDescription("Trigger word or phrase to remove").setRequired(true))
+    )
+    .addSubcommand(sub =>
+      sub.setName("list")
+        .setDescription("View all Auto Responder triggers in this server")
+    ),
+
+  new SlashCommandBuilder()
+    .setName("autoreactor")
+    .setDescription("Manage per-server Auto Reactor triggers and emojis (Admin Only)")
+    .addSubcommand(sub =>
+      sub.setName("add")
+        .setDescription("Add or update an auto-react trigger for this server")
+        .addStringOption(o => o.setName("trigger").setDescription("Trigger word or phrase").setRequired(true))
+        .addStringOption(o => o.setName("emoji").setDescription("Emoji to react with (e.g. 🔥 or custom emoji)").setRequired(true))
+        .addStringOption(o =>
+          o.setName("match")
+            .setDescription("How to match the trigger (default: Contains)")
+            .setRequired(false)
+            .addChoices(
+              { name: "Contains Word/Phrase", value: "contains" },
+              { name: "Exact Message Match", value: "exact" }
+            )
+        )
+    )
+    .addSubcommand(sub =>
+      sub.setName("remove")
+        .setDescription("Remove an auto-react trigger")
+        .addStringOption(o => o.setName("trigger").setDescription("Trigger word or phrase to remove").setRequired(true))
+    )
+    .addSubcommand(sub =>
+      sub.setName("list")
+        .setDescription("View all Auto Reactor triggers in this server")
+    ),
+
+  new SlashCommandBuilder()
+    .setName("purge")
+    .setDescription("Bulk delete messages in the current channel (Staff Only)")
+    .addIntegerOption(o =>
+      o.setName("amount")
+        .setDescription("Number of messages to delete (1 - 100)")
+        .setMinValue(1)
+        .setMaxValue(100)
+        .setRequired(true)
+    )
+    .addUserOption(o =>
+      o.setName("user")
+        .setDescription("Only delete messages from this specific user (optional)")
+        .setRequired(false)
+    ),
+
+  new SlashCommandBuilder()
+    .setName("dlt")
+    .setDescription("Delete messages in the current channel (Staff Only)")
+    .addSubcommand(sub =>
+      sub.setName("msg")
+        .setDescription("Delete a specific number of messages in this channel")
+        .addIntegerOption(o =>
+          o.setName("amount")
+            .setDescription("Number of messages to delete (1 - 100)")
+            .setMinValue(1)
+            .setMaxValue(100)
+            .setRequired(true)
+        )
+        .addUserOption(o =>
+          o.setName("user")
+            .setDescription("Only delete messages from this specific user (optional)")
+            .setRequired(false)
+        )
+    ),
    
   new SlashCommandBuilder()
     .setName("leaderboard")
@@ -2502,6 +2628,29 @@ client.on("messageCreate", async (message) => {
       saveBans();
       return message.reply({ content: `🔨 ${target.tag} banned.\nReason: ${reason}` });
     }
+
+     if (cmd === "purge" || (cmd === "dlt" && (args[0] || "").toLowerCase() === "msg")) {
+      if (!canManageChat(member)) return message.reply({ content: "❌ No permission to delete messages." });
+      const rawNum = cmd === "dlt" ? args[1] : args[0];
+      const amount = parseInt(rawNum, 10);
+      if (isNaN(amount) || amount < 1 || amount > 100) {
+        return message.reply({ content: `❌ Specify an amount between **1 and 100** (e.g. \`${activePrefix} purge 20\` or \`${activePrefix} dlt msg 20\`).` });
+      }
+      await message.delete().catch(() => {});
+      const targetUser = message.mentions.users.first() || null;
+      const fetched = await message.channel.messages.fetch({ limit: 100 }).catch(() => null);
+      if (!fetched) return;
+
+      let toDelete = Array.from(fetched.values());
+      if (targetUser) toDelete = toDelete.filter(m => m.author.id === targetUser.id);
+      toDelete = toDelete.slice(0, amount);
+
+      const deleted = await message.channel.bulkDelete(toDelete, true).catch(() => null);
+      const count = deleted ? deleted.size : 0;
+      const notice = await message.channel.send(`🧹 Deleted **${count}** message(s)${targetUser ? ` from **${targetUser.tag}**` : ""}.`).catch(() => null);
+      if (notice) setTimeout(() => notice.delete().catch(() => {}), 4000);
+      return;
+    }
   }
    
   /* --- 2. AFK SYSTEM: CLEAR AFK UPON TALKING --- */
@@ -2609,6 +2758,28 @@ client.on("messageCreate", async (message) => {
     }
   }
 
+/* --- 4B. PER-SERVER AUTO REACTOR & AUTO RESPONDER --- */
+  if (isModuleEnabled(message.guild.id, "auto_reactor") && Array.isArray(cfg.autoReactors)) {
+    for (const item of cfg.autoReactors) {
+      if (matchesCustomTrigger(message.content, item.trigger, item.match)) {
+        const reactEmoji = parseEmojiForReact(item.emoji);
+        await message.react(reactEmoji).catch(() => {});
+      }
+    }
+  }
+
+  if (isModuleEnabled(message.guild.id, "auto_responder") && Array.isArray(cfg.autoResponders)) {
+    for (const item of cfg.autoResponders) {
+      if (matchesCustomTrigger(message.content, item.trigger, item.match)) {
+        const replyText = formatTemplate(item.response, { member, guild: message.guild });
+        if (replyText) {
+          await message.reply({ content: replyText, allowedMentions: { repliedUser: false } }).catch(() => {});
+        }
+        break; // Send 1 auto-response per message to prevent reply spam
+      }
+    }
+  }
+   
   /* --- 5. PASSIVE CHAT XP & AESTHETIC LEVEL-UP CARD --- */
   const userId = message.author.id;
   if (!levels[userId]) {
@@ -2697,6 +2868,141 @@ if (commandName === "module") {
   return;
 }
 
+/* --- /AUTORESPONDER (PER-SERVER) --- */
+    if (commandName === "autoresponder") {
+      if (!isGuildAdmin(member)) return noPerm();
+      const sub = interaction.options.getSubcommand();
+      const cfg = getGuildConfig(interaction.guildId);
+
+      if (sub === "add") {
+        const trigger = interaction.options.getString("trigger").trim();
+        const response = interaction.options.getString("response").trim();
+        const match = interaction.options.getString("match") || "contains";
+
+        const existingIdx = cfg.autoResponders.findIndex(r => r.trigger.toLowerCase() === trigger.toLowerCase());
+        if (existingIdx !== -1) {
+          cfg.autoResponders[existingIdx] = { trigger, response, match };
+        } else {
+          cfg.autoResponders.push({ trigger, response, match });
+        }
+        saveServerConfigs();
+
+        return interaction.reply({
+          content: `✅ **Auto Responder Saved!**\n• **Trigger:** \`${trigger}\` (*${match}*)\n• **Response:** ${response}`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (sub === "remove") {
+        const trigger = interaction.options.getString("trigger").trim().toLowerCase();
+        const before = cfg.autoResponders.length;
+        cfg.autoResponders = cfg.autoResponders.filter(r => r.trigger.toLowerCase() !== trigger);
+        if (cfg.autoResponders.length === before) {
+          return interaction.reply({ content: `❌ Trigger \`${trigger}\` was not found.`, flags: MessageFlags.Ephemeral });
+        }
+        saveServerConfigs();
+        return interaction.reply({ content: `🗑️ Removed Auto Responder trigger \`${trigger}\`.`, flags: MessageFlags.Ephemeral });
+      }
+
+      if (sub === "list") {
+        if (!cfg.autoResponders.length) {
+          return interaction.reply({ content: "📭 No Auto Responder triggers configured in this server yet.", flags: MessageFlags.Ephemeral });
+        }
+        const lines = cfg.autoResponders.map((r, i) =>
+          `**${i + 1}.** \`${r.trigger}\` (*${r.match}*) → ${r.response}`
+        ).join("\n");
+        const embed = new EmbedBuilder()
+          .setColor(0x7C3AED)
+          .setTitle(`💬 ${interaction.guild.name} • Auto Responders`)
+          .setDescription(lines.slice(0, 4000))
+          .setTimestamp();
+        return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+      }
+    }
+
+    /* --- /AUTOREACTOR (PER-SERVER) --- */
+    if (commandName === "autoreactor") {
+      if (!isGuildAdmin(member)) return noPerm();
+      const sub = interaction.options.getSubcommand();
+      const cfg = getGuildConfig(interaction.guildId);
+
+      if (sub === "add") {
+        const trigger = interaction.options.getString("trigger").trim();
+        const emoji = interaction.options.getString("emoji").trim();
+        const match = interaction.options.getString("match") || "contains";
+
+        const existingIdx = cfg.autoReactors.findIndex(r => r.trigger.toLowerCase() === trigger.toLowerCase());
+        if (existingIdx !== -1) {
+          cfg.autoReactors[existingIdx] = { trigger, emoji, match };
+        } else {
+          cfg.autoReactors.push({ trigger, emoji, match });
+        }
+        saveServerConfigs();
+
+        return interaction.reply({
+          content: `✅ **Auto Reactor Saved!**\n• **Trigger:** \`${trigger}\` (*${match}*)\n• **Emoji:** ${emoji}`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (sub === "remove") {
+        const trigger = interaction.options.getString("trigger").trim().toLowerCase();
+        const before = cfg.autoReactors.length;
+        cfg.autoReactors = cfg.autoReactors.filter(r => r.trigger.toLowerCase() !== trigger);
+        if (cfg.autoReactors.length === before) {
+          return interaction.reply({ content: `❌ Trigger \`${trigger}\` was not found.`, flags: MessageFlags.Ephemeral });
+        }
+        saveServerConfigs();
+        return interaction.reply({ content: `🗑️ Removed Auto Reactor trigger \`${trigger}\`.`, flags: MessageFlags.Ephemeral });
+      }
+
+      if (sub === "list") {
+        if (!cfg.autoReactors.length) {
+          return interaction.reply({ content: "📭 No Auto Reactor triggers configured in this server yet.", flags: MessageFlags.Ephemeral });
+        }
+        const lines = cfg.autoReactors.map((r, i) =>
+          `**${i + 1}.** \`${r.trigger}\` (*${r.match}*) → ${r.emoji}`
+        ).join("\n");
+        const embed = new EmbedBuilder()
+          .setColor(0x7C3AED)
+          .setTitle(`⚡ ${interaction.guild.name} • Auto Reactors`)
+          .setDescription(lines.slice(0, 4000))
+          .setTimestamp();
+        return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+      }
+    }
+
+    /* --- /PURGE & /DLT MSG --- */
+    if (commandName === "purge" || commandName === "dlt") {
+      if (!canManageChat(member)) return noPerm();
+      if (commandName === "dlt" && interaction.options.getSubcommand() !== "msg") return;
+
+      const amount = interaction.options.getInteger("amount");
+      const targetUser = interaction.options.getUser("user");
+
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+      const fetched = await interaction.channel.messages.fetch({ limit: 100 }).catch(() => null);
+      if (!fetched) {
+        return interaction.editReply({ content: "❌ Failed to fetch messages in this channel." });
+      }
+
+      let toDelete = Array.from(fetched.values());
+      if (targetUser) {
+        toDelete = toDelete.filter(m => m.author.id === targetUser.id);
+      }
+      toDelete = toDelete.slice(0, amount);
+
+      const deleted = await interaction.channel.bulkDelete(toDelete, true).catch(() => null);
+      if (!deleted) {
+        return interaction.editReply({ content: "❌ Could not delete messages. Make sure I have **Manage Messages** permission and messages are under 14 days old." });
+      }
+
+      return interaction.editReply({
+        content: `🧹 Deleted **${deleted.size}** message(s)${targetUser ? ` from **${targetUser.tag}**` : ""} in ${interaction.channel}.`
+      });
+    }
+     
 /* --- Economy Games --- */
 if (commandName === "battle") return runDinoBattle(interaction, interaction.user, interaction.options.getUser("opponent"), interaction.options.getInteger("bet") || 0);
 if (commandName === "coinflip") return interaction.reply(runCoinflip(interaction.user.id, interaction.options.getInteger("bet"), interaction.options.getString("side") || "heads"));
