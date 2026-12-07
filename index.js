@@ -269,6 +269,57 @@ function getModuleUpdateChannel(guild, preferredKey = null) {
 const pendingModuleSelections = new Map();
 const spamTracker = new Map();
 
+const MODULE_ONLINE_EMOJI = "<a:Online:1578809013280440531>";
+const MODULE_OFFLINE_EMOJI = "<a:offline:1578809084361056407>";
+
+function buildModulePanelPayload(guildId, state) {
+  const mods = getGuildModules(guildId);
+  const statusLines = Object.entries(MODULE_CATALOG).map(([mKey, meta]) => {
+    const isOn = mods[mKey] === true;
+    const picked = state.selected.includes(mKey) ? " ◀️" : "";
+    return `${isOn ? MODULE_ONLINE_EMOJI : MODULE_OFFLINE_EMOJI} **${meta.label}** — **${isOn ? "ON" : "OFF"}**${picked}`;
+  });
+
+  const embed = new EmbedBuilder()
+    .setColor(0x7C3AED)
+    .setTitle("🧩 Server Module Control Panel")
+    .setDescription(
+      `Mode: **${state.mode === "multi" ? "Multiple" : "Single"}**\n\n` +
+      statusLines.join("\n")
+    )
+    .setTimestamp();
+
+  const maxVals = state.mode === "single" ? 1 : Math.min(25, Object.keys(MODULE_CATALOG).length);
+  const selectMenu = new StringSelectMenuBuilder()
+    .setCustomId("module_select_menu")
+    .setPlaceholder(state.mode === "single" ? "Select 1 module..." : "Select 1 or more modules...")
+    .setMinValues(1)
+    .setMaxValues(maxVals)
+    .addOptions(
+      Object.entries(MODULE_CATALOG).slice(0, 25).map(([mKey, meta]) => {
+        const isOn = mods[mKey] === true;
+        return {
+          label: meta.label,
+          value: mKey,
+          description: isOn ? "Status: ON" : "Status: OFF",
+          emoji: isOn ? { id: "1578809013280440531", name: "Online", animated: true } : { id: "1578809084361056407", name: "offline", animated: true }
+        };
+      })
+    );
+
+  const btnRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("module_toggle_mode").setLabel(state.mode === "multi" ? "Mode: Multiple" : "Mode: Single").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("module_confirm_activate").setLabel("Activate (PIN)").setEmoji("✅").setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId("module_confirm_deactivate").setLabel("Turn Off (PIN)").setEmoji("⛔").setStyle(ButtonStyle.Danger)
+  );
+
+  return {
+    embeds: [embed],
+    components: [new ActionRowBuilder().addComponents(selectMenu), btnRow],
+    flags: MessageFlags.Ephemeral
+  };
+}
+
 function formatTemplate(template, { member, guild, level }) {
   const userObj = member?.user || member;
   return String(template || "")
@@ -2620,62 +2671,58 @@ client.on("interactionCreate", async (interaction) => {
     }
 
 /* --- /MODULE POPUP / PANEL COMMAND --- */
-    if (commandName === "module") {
-      if (!isServerOwner(interaction.user, interaction.guild)) {
-        return interaction.reply({ content: "❌ Only the **Server Owner** can configure server modules.", flags: MessageFlags.Ephemeral });
-      }
-      if (!hasGuildOwnerPin(interaction.guildId)) {
-        return interaction.reply({ content: "🔐 Set an Owner PIN first with `/setpin pin:<your_pin>` before managing modules.", flags: MessageFlags.Ephemeral });
-      }
+if (commandName === "module") {
+  if (!isServerOwner(interaction.user, interaction.guild)) {
+    return interaction.reply({ content: "❌ Only the **Server Owner** can configure server modules.", flags: MessageFlags.Ephemeral });
+  }
+  if (!hasGuildOwnerPin(interaction.guildId)) {
+    return interaction.reply({ content: "🔐 Set an Owner PIN first with `/setpin pin:<your_pin>` before managing modules.", flags: MessageFlags.Ephemeral });
+  }
 
-      const key = `${interaction.guildId}:${interaction.user.id}`;
-      const state = pendingModuleSelections.get(key) || { mode: "multi", selected: [], action: "activate" };
-      pendingModuleSelections.set(key, state);
+  const key = `${interaction.guildId}:${interaction.user.id}`;
+  const prev = pendingModuleSelections.get(key) || { mode: "multi", selected: [], action: "activate" };
+  const state = { ...prev, panelChannelId: null, panelMessageId: null };
+  pendingModuleSelections.set(key, state);
 
-      const mods = getGuildModules(interaction.guildId);
-      const statusLines = Object.entries(MODULE_CATALOG).map(([mKey, meta]) => {
-        const isOn = mods[mKey] !== false;
-        const picked = state.selected.includes(mKey) ? " ◀️ *Selected*" : "";
-        return `${isOn ? "🟢" : "🔴"} **${meta.label}** — *${isOn ? "ON" : "OFF"}*${picked}`;
-      });
+  const sent = await interaction.reply({
+    ...buildModulePanelPayload(interaction.guildId, state),
+    withResponse: true
+  }).catch(() => null);
 
-      const embed = new EmbedBuilder()
-        .setColor(0x7C3AED)
-        .setTitle("🧩 Server Module Control Panel")
-        .setDescription(
-          `**Selection Mode:** \`${state.mode === "multi" ? "Multiple Select" : "Single Select"}\`\n` +
-          `Select one or more modules below, then click **Activate (PIN)** or **Turn Off (PIN)** to confirm with your **Owner PIN**.\n\n` +
-          statusLines.join("\n")
-        )
-        .setTimestamp();
+  if (sent?.resource?.message) {
+    state.panelChannelId = sent.resource.message.channelId;
+    state.panelMessageId = sent.resource.message.id;
+    pendingModuleSelections.set(key, state);
+  }
+  return;
+}
 
-      const maxVals = state.mode === "single" ? 1 : Math.min(25, Object.keys(MODULE_CATALOG).length);
-      const selectMenu = new StringSelectMenuBuilder()
-        .setCustomId("module_select_menu")
-        .setPlaceholder(state.mode === "single" ? "Select 1 module..." : "Select 1 or more modules...")
-        .setMinValues(1)
-        .setMaxValues(maxVals)
-        .addOptions(
-          Object.entries(MODULE_CATALOG).slice(0, 25).map(([mKey, meta]) => ({
-            label: meta.label,
-            value: mKey,
-            description: `${mods[mKey] !== false ? "Currently ON" : "Currently OFF"} • ${meta.group}`,
-            emoji: mods[mKey] !== false ? "🟢" : "🔴"
-          }))
-        );
+/* --- Economy Games --- */
+if (commandName === "battle") return runDinoBattle(interaction, interaction.user, interaction.options.getUser("opponent"), interaction.options.getInteger("bet") || 0);
+if (commandName === "coinflip") return interaction.reply(runCoinflip(interaction.user.id, interaction.options.getInteger("bet"), interaction.options.getString("side") || "heads"));
+if (commandName === "spin") return interaction.reply(runSpin(interaction.user.id, interaction.options.getInteger("bet")));
+if (commandName === "mines") return runMines(interaction, interaction.user, interaction.options.getInteger("bet"), interaction.options.getInteger("bombs") || 3);
+if (commandName === "rps") return runRps(interaction, interaction.user, interaction.options.getUser("opponent"), interaction.options.getInteger("bet") || 0);
+if (commandName === "chess") return runChess(interaction, interaction.user, interaction.options.getUser("opponent"), interaction.options.getInteger("bet") || 0);
+if (commandName === "uno") return runUno(interaction, interaction.user, interaction.options.getUser("opponent"), interaction.options.getInteger("bet") || 0);
+if (commandName === "typingrace") return runTypingRace(interaction, interaction.user, interaction.options.getInteger("bet"));
 
-      const btnRow = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId("module_toggle_mode").setLabel(state.mode === "multi" ? "Mode: Multiple" : "Mode: Single").setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId("module_confirm_activate").setLabel("Activate (PIN)").setEmoji("✅").setStyle(ButtonStyle.Success),
-        new ButtonBuilder().setCustomId("module_confirm_deactivate").setLabel("Turn Off (PIN)").setEmoji("⛔").setStyle(ButtonStyle.Danger)
-      );
-
-      return interaction.reply({
-        embeds: [embed],
-        components: [new ActionRowBuilder().addComponents(selectMenu), btnRow],
-        flags: MessageFlags.Ephemeral
-      });
-    }
+/* --- PREFIX SELECTOR --- */
+if (commandName === "prefix") {
+  if (interaction.user.id !== interaction.guild?.ownerId) {
+    return interaction.reply({ content: "❌ Only the **Server Owner** can select the server prefix.", ephemeral: true });
+  }
+  const cur = getSelectedServerPrefix(interaction.guildId);
+  const embed = new EmbedBuilder()
+    .setColor(0x8600FF)
+    .setTitle("🔤 Select Server Command Prefix")
+    .setDescription(`Current Prefix: **\`${cur}\`**\n\nChoose a prefix below for economy, dinosaur hunting/battles/auctions, mini-games, and basic moderation (\`ban\`, \`mute\`, \`warn\`).`);
+  const select = new StringSelectMenuBuilder()
+    .setCustomId("prefix_select_menu")
+    .setPlaceholder("Choose a prefix")
+    .addOptions(ALLOWED_PREFIXES.map(p => ({ label: p, value: p, description: `Use "${p} <command>"` })));
+  return interaction.reply({ embeds: [embed], components: [new ActionRowBuilder().addComponents(select)], ephemeral: true });
+}
      
 /* --- Economy Games --- */  
 if (commandName === "battle") return runDinoBattle(interaction, interaction.user, interaction.options.getUser("opponent"), interaction.options.getInteger("bet") || 0);
@@ -4853,6 +4900,15 @@ if (interaction.customId === "module_pin_confirm_modal") {
       const enableVal = state.action === "activate";
       for (const mKey of state.selected) mods[mKey] = enableVal;
       saveServerConfigs();
+
+   if (state.panelChannelId && state.panelMessageId) {
+        const panelCh = await client.channels.fetch(state.panelChannelId).catch(() => null);
+        const panelMsg = panelCh ? await panelCh.messages.fetch(state.panelMessageId).catch(() => null) : null;
+        if (panelMsg) {
+          const refreshedState = { ...state, selected: [] };
+          await panelMsg.edit(buildModulePanelPayload(interaction.guildId, refreshedState)).catch(() => {});
+        }
+      }
 
       const appliedLabels = state.selected.map(k => `**${MODULE_CATALOG[k]?.label || k}**`).join(", ");
       const updateCh = getModuleUpdateChannel(interaction.guild, "audit");
