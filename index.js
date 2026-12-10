@@ -87,10 +87,10 @@ const crypto = require("crypto");
    IMAGES
 ========================= */
 const BANNER =
-  "https://res.cloudinary.com/retvp8pw/image/upload/v1795807464/innovexa-studio_banner_gif_1.gif";
+  "https://res.cloudinary.com/retvp8pw/image/upload/v1795807261/innovexa-studio_banner_gif.gif";
 
 const THUMBNAIL =
-  "https://res.cloudinary.com/retvp8pw/image/upload/v1795807261/innovexa-studio_banner_gif.gif";
+  "https://res.cloudinary.com/retvp8pw/image/upload/v1795807464/innovexa-studio_banner_gif_1.gif";
 
 /* =========================
    DEFAULT FALLBACK CHANNEL IDS (OPTIONAL)
