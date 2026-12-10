@@ -771,6 +771,63 @@ function saveGiveaways() {
   fs.writeFileSync("./giveaways.json", JSON.stringify(activeGiveaways, null, 2));
 }
 
+const GW_THEME_BLUE = 0x00A8FC;
+const GW_REACT_EMOJI = "<:Glveaway_react:1579161587590242504>";
+const GW_REACT_ID = "1579161587590242504";
+const GW_PRIZE_EMOJI = "<:giveaway:1579160945513599078>";
+const GW_ARROW_EMOJI = "<a:arrow_13:1578804549567778888>";
+
+function formatEndsAtDate(msTimestamp) {
+  const d = new Date(msTimestamp);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const yyyy = d.getFullYear();
+  return `${mm}/${dd}/${yyyy}`;
+}
+
+function buildGiveawayEmbed(gw, ended = false) {
+  const endSec = Math.floor(gw.endsAt / 1000);
+  const entryCount = Array.isArray(gw.entries) ? gw.entries.length : 0;
+
+  if (!ended) {
+    return new EmbedBuilder()
+      .setColor(GW_THEME_BLUE)
+      .setTitle(`${GW_REACT_EMOJI} New Giveaway ${GW_REACT_EMOJI}`)
+      .setDescription(
+        `${GW_PRIZE_EMOJI} **${gw.prize}** ${GW_PRIZE_EMOJI}\n` +
+        `${GW_ARROW_EMOJI} **Winners:** ${gw.winnerCount}\n` +
+        `${GW_ARROW_EMOJI} **Ends:** <t:${endSec}:R> (<t:${endSec}:f>)\n` +
+        `${GW_ARROW_EMOJI} **Hosted by:** <@${gw.hostId}>\n\n` +
+        `${GW_ARROW_EMOJI} **React with ${GW_REACT_EMOJI} to participate!**`
+      )
+      .setFooter({ text: `Entries: ${entryCount} • Ends at | ${formatEndsAtDate(gw.endsAt)}` })
+      .setTimestamp(gw.endsAt);
+  }
+
+  const winnersPool = [...(gw.entries || [])];
+  const winners = [];
+  while (winners.length < gw.winnerCount && winnersPool.length > 0) {
+    const idx = Math.floor(Math.random() * winnersPool.length);
+    winners.push(winnersPool.splice(idx, 1)[0]);
+  }
+  gw.winners = winners;
+
+  const winnersText = winners.length > 0
+    ? winners.map(id => `${GW_ARROW_EMOJI} <@${id}>`).join("\n")
+    : `${GW_ARROW_EMOJI} *No valid entries*`;
+
+  return new EmbedBuilder()
+    .setColor(GW_THEME_BLUE)
+    .setTitle(`${GW_PRIZE_EMOJI} Giveaway Ended ${GW_PRIZE_EMOJI}`)
+    .setDescription(
+      `${GW_PRIZE_EMOJI} **${gw.prize}** ${GW_PRIZE_EMOJI}\n` +
+      `${GW_ARROW_EMOJI} **Winners:**\n${winnersText}\n` +
+      `${GW_ARROW_EMOJI} **Hosted by:** <@${gw.hostId}>`
+    )
+    .setFooter({ text: `Total Entries: ${entryCount} • Ended at | ${formatEndsAtDate(gw.endsAt)}` })
+    .setTimestamp(gw.endsAt);
+}
+
 /* =========================
    INVITES SYSTEM
 ========================= */
@@ -2381,10 +2438,13 @@ client.once("ready", async () => {
   /* =========================
      BACKGROUND GIVEAWAY CHECKER
   ========================= */
+  /* =========================
+     BACKGROUND GIVEAWAY CHECKER
+  ========================= */
   setInterval(async () => {
     const now = Date.now();
 
-    for (let gw of activeGiveaways) {
+    for (const gw of activeGiveaways) {
       if (!gw.ended && now >= gw.endsAt) {
         gw.ended = true;
         saveGiveaways();
@@ -2396,44 +2456,15 @@ client.once("ready", async () => {
           const msg = await channel.messages.fetch(gw.messageId).catch(() => null);
           if (!msg) continue;
 
-          let winners = [];
-          const pool = [...gw.entries];
+          const endedEmbed = buildGiveawayEmbed(gw, true);
+          await msg.edit({ embeds: [endedEmbed], components: [] }).catch(() => {});
 
-          while (winners.length < gw.winnerCount && pool.length > 0) {
-            const randIdx = Math.floor(Math.random() * pool.length);
-            winners.push(pool.splice(randIdx, 1)[0]);
-          }
-
-          const winnersFormatted = winners.length > 0
-            ? winners.map((id) => `├── <@${id}>`).join("\n")
-            : "├── *No valid entries*";
-
-          const endedEmbed = new EmbedBuilder()
-            .setColor(0x2B2D31)
-            .setTitle("🏆 GIVEAWAY ENDED 🏆")
-            .setDescription(
-              `🏆 **Prize:** ${gw.prize}\n\n` +
-              `🎉 **Winners:**\n${winnersFormatted}\n\n` +
-              `👑 **Hosted by:** <@${gw.hostId}>`
-            )
-            .setFooter({ text: `Total Entries: ${gw.entries.length}` })
-            .setTimestamp();
-
-          const endedButton = new ButtonBuilder()
-            .setCustomId("giveaway_ended")
-            .setLabel("Giveaway Ended")
-            .setEmoji("✅")
-            .setStyle(ButtonStyle.Secondary)
-            .setDisabled(true);
-
-          const endedRow = new ActionRowBuilder().addComponents(endedButton);
-
-          await msg.edit({ embeds: [endedEmbed], components: [endedRow] }).catch(() => {});
-
-          if (winners.length > 0) {
-            channel.send(`🎉 Congratulations ${winners.map((id) => `<@${id}>`).join(", ")}! You won **${gw.prize}**!`).catch(() => {});
+          if (gw.winners && gw.winners.length > 0) {
+            await channel.send(
+              `${GW_PRIZE_EMOJI} Congratulations ${gw.winners.map(id => `<@${id}>`).join(", ")}! You won **${gw.prize}**!`
+            ).catch(() => {});
           } else {
-            channel.send("❌ Giveaway ended with no entries.").catch(() => {});
+            await channel.send(`${GW_REACT_EMOJI} Giveaway ended with no valid entries.`).catch(() => {});
           }
         } catch (err) {
           console.error("Error ending giveaway:", err);
@@ -2441,6 +2472,45 @@ client.once("ready", async () => {
       }
     }
   }, 10000);
+});
+
+/* =========================
+   GIVEAWAY REACTION ENTRY TRACKER
+========================= */
+client.on("messageReactionAdd", async (reaction, user) => {
+  if (user.bot) return;
+  if (reaction.partial) {
+    try { await reaction.fetch(); } catch { return; }
+  }
+  if (reaction.emoji.id !== GW_REACT_ID) return;
+
+  const gw = activeGiveaways.find(g => g.messageId === reaction.message.id && !g.ended);
+  if (!gw) return;
+
+  if (!Array.isArray(gw.entries)) gw.entries = [];
+  if (!gw.entries.includes(user.id)) {
+    gw.entries.push(user.id);
+    saveGiveaways();
+    await reaction.message.edit({ embeds: [buildGiveawayEmbed(gw, false)] }).catch(() => {});
+  }
+});
+
+client.on("messageReactionRemove", async (reaction, user) => {
+  if (user.bot) return;
+  if (reaction.partial) {
+    try { await reaction.fetch(); } catch { return; }
+  }
+  if (reaction.emoji.id !== GW_REACT_ID) return;
+
+  const gw = activeGiveaways.find(g => g.messageId === reaction.message.id && !g.ended);
+  if (!gw || !Array.isArray(gw.entries)) return;
+
+  const before = gw.entries.length;
+  gw.entries = gw.entries.filter(id => id !== user.id);
+  if (gw.entries.length !== before) {
+    saveGiveaways();
+    await reaction.message.edit({ embeds: [buildGiveawayEmbed(gw, false)] }).catch(() => {});
+  }
 });
 
 // Cache invites & init config when added to a new server
@@ -4072,42 +4142,15 @@ if (commandName === "prefix") {
 
       const durationMs = ms(timeInput);
       if (!durationMs || durationMs < 5000) {
-        return interaction.reply({ content: "❌ Invalid duration! Use formats like `1m`, `30m`, `2h`, `1d`.", ephemeral: true });
+        return interaction.reply({
+          content: "<a:ewno:1578810847109718206> Invalid duration! Use formats like `1m`, `30m`, `2h`, `1d`.",
+          flags: MessageFlags.Ephemeral
+        });
       }
 
-      const endTimestamp = Math.floor((Date.now() + durationMs) / 1000);
       const endsAt = Date.now() + durationMs;
-
-      const giveawayEmbed = new EmbedBuilder()
-        .setColor(0x8600FF)
-        .setTitle(`🎉 ${interaction.guild.name.toUpperCase()} • GIVEAWAY 🎉`)
-        .setDescription(
-          `🎁 **Prize:** ${prize}\n` +
-          `✨ **Hosted by:** ${interaction.user}\n` +
-          `👑 **Winners:** **${winnerCount}**\n` +
-          `⏳ **Ends:** <t:${endTimestamp}:R> (<t:${endTimestamp}:f>)\n\n` +
-          `Click the **🎉 Enter** button below to participate!`
-        )
-        .setImage(BANNER)
-        .setFooter({ text: `Entries: 0 | Ends at` })
-        .setTimestamp(endsAt);
-
-      const enterButton = new ButtonBuilder()
-        .setCustomId("giveaway_enter")
-        .setLabel("Enter (0)")
-        .setEmoji("🎉")
-        .setStyle(ButtonStyle.Success);
-
-      const row = new ActionRowBuilder().addComponents(enterButton);
-
-      const giveawayMsg = await interaction.reply({
-        embeds: [giveawayEmbed],
-        components: [row],
-        fetchReply: true
-      });
-
-      activeGiveaways.push({
-        messageId: giveawayMsg.id,
+      const gwRecord = {
+        messageId: null,
         channelId: interaction.channelId,
         guildId: interaction.guildId,
         hostId: interaction.user.id,
@@ -4115,8 +4158,22 @@ if (commandName === "prefix") {
         winnerCount,
         endsAt,
         ended: false,
-        entries: []
-      });
+        entries: [],
+        winners: []
+      };
+
+      const giveawayMsg = await interaction.reply({
+        embeds: [buildGiveawayEmbed(gwRecord, false)],
+        withResponse: true
+      }).catch(() => null);
+
+      const sentMsg = giveawayMsg?.resource?.message || await interaction.fetchReply().catch(() => null);
+      if (sentMsg) {
+        gwRecord.messageId = sentMsg.id;
+        await sentMsg.react(GW_REACT_ID).catch(() => {});
+      }
+
+      activeGiveaways.push(gwRecord);
       saveGiveaways();
       return;
     }
