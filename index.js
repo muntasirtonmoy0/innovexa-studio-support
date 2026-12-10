@@ -396,6 +396,38 @@ function parseEmojiForReact(rawEmoji) {
   return clean;
 }
 
+function parseEmojiListForReact(rawEmojiInput) {
+  const raw = String(rawEmojiInput || "").trim();
+  if (!raw) return [];
+
+  // Extract custom emojis (<:name:id> / <a:name:id>) and space/comma-separated Unicode emojis
+  const tokens = [];
+  const customRegex = /<a?:[a-zA-Z0-9_]+:(\d+)>/g;
+  let lastIndex = 0;
+  let match;
+
+  while ((match = customRegex.exec(raw)) !== null) {
+    const before = raw.slice(lastIndex, match.index).trim();
+    if (before) {
+      for (const part of before.split(/[\s,]+/)) {
+        if (part) tokens.push(part);
+      }
+    }
+    tokens.push(match[1]); // Custom emoji ID for message.react()
+    lastIndex = customRegex.lastIndex;
+  }
+
+  const tail = raw.slice(lastIndex).trim();
+  if (tail) {
+    for (const part of tail.split(/[\s,]+/)) {
+      if (part) tokens.push(part);
+    }
+  }
+
+  // Deduplicate while preserving order, up to 10 reactions per trigger
+  return [...new Set(tokens)].slice(0, 10);
+}
+
 function formatTemplate(template, { member, guild, level }) {
   const userObj = member?.user || member;
   return String(template || "")
@@ -2838,44 +2870,108 @@ client.on("messageCreate", async (message) => {
     }
   }
 
-  /* --- 4. AUTOMOD FILTERS (TIER 1, 2, 3 & INVITES) --- */
+ /* --- 4. AUTOMOD FILTERS (TIER 1, 2, 3 & INVITES) --- */
   if (!bypass) {
+    const TWO_MINUTES_MS = 2 * 60 * 1000;
+    const modLogChannel =
+      (cfg.channels.audit && message.guild.channels.cache.get(cfg.channels.audit)) ||
+      getModuleUpdateChannel(message.guild, "audit");
+
+    async function notifyAbuseAndLog({ actionLabel, reasonText, color }) {
+      const channelNotice = await message.channel.send({
+        content:
+          `${CUSTOM_EMOJI.warningAnim} ${message.author} — **${actionLabel}** triggered.\n` +
+          `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}\n` +
+          `${CUSTOM_EMOJI.notification} *This notice will be removed in 2 minutes.*`
+      }).catch(() => null);
+
+      if (channelNotice) {
+        setTimeout(() => {
+          channelNotice.delete().catch(() => {});
+        }, TWO_MINUTES_MS);
+      }
+
+      if (modLogChannel) {
+        const logEmbed = new EmbedBuilder()
+          .setColor(color)
+          .setTitle(`${CUSTOM_EMOJI.chatModeration} AutoMod Action — ${actionLabel}`)
+          .setDescription(
+            `${CUSTOM_EMOJI.arrow13} **User:** ${message.author} (\`${message.author.id}\`)\n` +
+            `${CUSTOM_EMOJI.arrow13} **Channel:** ${message.channel} (\`${message.channel.id}\`)\n` +
+            `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}\n` +
+            `${CUSTOM_EMOJI.chat} **Original Message:**\n\`\`\`\n${String(message.content || "*No text*").slice(0, 800)}\n\`\`\``
+          )
+          .setTimestamp();
+
+        await modLogChannel.send({ embeds: [logEmbed] }).catch(() => {});
+      }
+    }
+
     if (isModuleEnabled(message.guild.id, "anti_links") && DISCORD_INVITE_REGEX.test(message.content)) {
       await message.delete().catch(() => {});
+      const reason = "Unauthorized Discord invite or promotional link";
       if (isModuleEnabled(message.guild.id, "auto_warning")) {
-        issueAutoWarning(message.author.id, "Unauthorized server invite or promotion link");
+        issueAutoWarning(message.author.id, reason);
       }
+      await notifyAbuseAndLog({
+        actionLabel: "Anti-Link Warning",
+        reasonText: reason,
+        color: 0x00A8FC
+      });
       return;
     }
 
     const banTerm = findMatchedTerm(message.content, badWordsDB.ban);
     if (banTerm && isModuleEnabled(message.guild.id, "auto_ban")) {
       await message.delete().catch(() => {});
-      await message.guild.members.ban(message.author.id, { reason: `[AutoMod Tier 3] Prohibited: "${banTerm}"` }).catch(() => {});
+      const reason = `[AutoMod Tier 3] Prohibited term: "${banTerm}"`;
+      await message.guild.members.ban(message.author.id, { reason }).catch(() => {});
+      await notifyAbuseAndLog({
+        actionLabel: "Auto Ban",
+        reasonText: reason,
+        color: 0x00A8FC
+      });
       return;
     }
 
     const muteTerm = findMatchedTerm(message.content, badWordsDB.mute);
     if (muteTerm && isModuleEnabled(message.guild.id, "auto_mute")) {
       await message.delete().catch(() => {});
-      await member?.timeout(2 * 3600000, `[AutoMod Tier 2] Prohibited: "${muteTerm}"`).catch(() => {});
+      const reason = `[AutoMod Tier 2] Prohibited term: "${muteTerm}"`;
+      await member?.timeout(2 * 3600000, reason).catch(() => {});
+      await notifyAbuseAndLog({
+        actionLabel: "Auto Mute (2h)",
+        reasonText: reason,
+        color: 0x00A8FC
+      });
       return;
     }
 
     const warnTerm = findMatchedTerm(message.content, badWordsDB.warn);
     if (warnTerm && isModuleEnabled(message.guild.id, "auto_warning")) {
       await message.delete().catch(() => {});
-      issueAutoWarning(message.author.id, `Prohibited word: "${warnTerm}"`);
+      const reason = `[AutoMod Tier 1] Prohibited term: "${warnTerm}"`;
+      issueAutoWarning(message.author.id, reason);
+      await notifyAbuseAndLog({
+        actionLabel: "Auto Warning",
+        reasonText: reason,
+        color: 0x00A8FC
+      });
       return;
     }
   }
-
+   
 /* --- 4B. PER-SERVER AUTO REACTOR & AUTO RESPONDER --- */
   if (isModuleEnabled(message.guild.id, "auto_reactor") && Array.isArray(cfg.autoReactors)) {
     for (const item of cfg.autoReactors) {
       if (matchesCustomTrigger(message.content, item.trigger, item.match)) {
-        const reactEmoji = parseEmojiForReact(item.emoji);
-        await message.react(reactEmoji).catch(() => {});
+        const emojiList = Array.isArray(item.emojis) && item.emojis.length
+          ? item.emojis
+          : parseEmojiListForReact(item.emoji);
+
+        for (const reactEmoji of emojiList) {
+          await message.react(reactEmoji).catch(() => {});
+        }
       }
     }
   }
@@ -3033,7 +3129,7 @@ if (commandName === "module") {
     }
 
     /* --- /AUTOREACTOR (PER-SERVER) --- */
-    if (commandName === "autoreactor") {
+  if (commandName === "autoreactor") {
       if (!isGuildAdmin(member)) return noPerm();
       const sub = interaction.options.getSubcommand();
       const cfg = getGuildConfig(interaction.guildId);
@@ -3042,17 +3138,26 @@ if (commandName === "module") {
         const trigger = interaction.options.getString("trigger").trim();
         const emoji = interaction.options.getString("emoji").trim();
         const match = interaction.options.getString("match") || "contains";
+        const emojis = parseEmojiListForReact(emoji);
+
+        if (!emojis.length) {
+          return interaction.reply({
+            content: "❌ Provide at least one valid emoji (e.g. `🔥 🎉` or custom emojis).",
+            flags: MessageFlags.Ephemeral
+          });
+        }
 
         const existingIdx = cfg.autoReactors.findIndex(r => r.trigger.toLowerCase() === trigger.toLowerCase());
+        const entry = { trigger, emoji, emojis, match };
         if (existingIdx !== -1) {
-          cfg.autoReactors[existingIdx] = { trigger, emoji, match };
+          cfg.autoReactors[existingIdx] = entry;
         } else {
-          cfg.autoReactors.push({ trigger, emoji, match });
+          cfg.autoReactors.push(entry);
         }
         saveServerConfigs();
 
         return interaction.reply({
-          content: `✅ **Auto Reactor Saved!**\n• **Trigger:** \`${trigger}\` (*${match}*)\n• **Emoji:** ${emoji}`,
+          content: `✅ **Auto Reactor Saved!**\n• **Trigger:** \`${trigger}\` (*${match}*)\n• **Emojis (${emojis.length}):** ${emoji}`,
           flags: MessageFlags.Ephemeral
         });
       }
@@ -3072,11 +3177,14 @@ if (commandName === "module") {
         if (!cfg.autoReactors.length) {
           return interaction.reply({ content: "📭 No Auto Reactor triggers configured in this server yet.", flags: MessageFlags.Ephemeral });
         }
-        const lines = cfg.autoReactors.map((r, i) =>
-          `**${i + 1}.** \`${r.trigger}\` (*${r.match}*) → ${r.emoji}`
-        ).join("\n");
+        const lines = cfg.autoReactors.map((r, i) => {
+          const count = Array.isArray(r.emojis) && r.emojis.length
+            ? r.emojis.length
+            : parseEmojiListForReact(r.emoji).length;
+          return `**${i + 1}.** \`${r.trigger}\` (*${r.match}*, ${count} emoji${count === 1 ? "" : "s"}) → ${r.emoji}`;
+        }).join("\n");
         const embed = new EmbedBuilder()
-          .setColor(0x7C3AED)
+          .setColor(0x00A8FC)
           .setTitle(`⚡ ${interaction.guild.name} • Auto Reactors`)
           .setDescription(lines.slice(0, 4000))
           .setTimestamp();
@@ -3934,105 +4042,86 @@ if (commandName === "prefix") {
       return interaction.reply({ embeds: [embed] });
     }
 
-    /* --- HELP MENU COMMAND --- */
+   /* --- HELP MENU COMMAND --- */
     if (commandName === "help") {
       const activePrefix = typeof getSelectedServerPrefix === "function"
         ? getSelectedServerPrefix(interaction.guildId)
         : (getGuildConfig(interaction.guildId)?.prefix || "In");
 
-      const HELP_MODULES = {
-        mod_auto: {
-          title: "🔨 Auto Moderation & Protection Modules",
+      const HELP_CATEGORIES = {
+        info: {
+          title: `${CUSTOM_EMOJI.announcement} General & Info`,
           desc:
-            "**Uses & Functionality:** Automated protection and punishment toggles.\n\n" +
-            "• **Auto Ban / Mute / Warning:** Enforces Tier 3/2/1 bad words & penalties.\n" +
-            "• **Anti Auto Ban / Mute / Warning:** Protects staff/whitelisted users from false triggers.\n" +
-            "• **Anti Chats / Anti Spam / Anti Links:** Blocks locked chats (`[CHAT_LOCKED]`), burst spam & invite links.\n" +
-            "• **Commands:** `/badword`, `/warn`, `/warnlist`, `/removewarn`, `/clearwarn`, `/mute`, `/unmute`, `/mutehistory`, `/ban`, `/unban`, `/banhistory`"
+            `${CUSTOM_EMOJI.arrow13} **Commands:** \`/rules\`, \`/tac\`, \`/help\`\n` +
+            `${CUSTOM_EMOJI.arrow13} **Tickets:** \`/panel\`, \`/elevate\`, ticket claim lock & HTML transcripts`
         },
-        antinuke_mod: {
-          title: "⚔️ Antinuke & Deletion Protection",
+        setup: {
+          title: `${CUSTOM_EMOJI.settings} Server Setup & Protection`,
           desc:
-            "**Uses & Functionality:** Defends against mass channel/role deletions & bans.\n\n" +
-            "• **Anti Auto Nuke & Anti Auto Deletion (Roles & Channels):** Punishes **both** the triggering user and a bot executor, and posts updates to your log channel.\n" +
-            "• **Commands:** `/module`, `/setchannel`, `/setpin`, `/unlock`, `/lock`, `/staff`"
+            `${CUSTOM_EMOJI.arrow13} **Prefix:** \`/prefix select\` (Current: \`${activePrefix}\`)\n` +
+            `${CUSTOM_EMOJI.arrow13} **Modules & Security:** \`/module\`, \`/setpin\`, \`/unlock\`, \`/lock\`, \`/staff\`\n` +
+            `${CUSTOM_EMOJI.arrow13} **Channels & Triggers:** \`/setchannel\`, \`/setmessage\`, \`/badword\`, \`/autoresponder\`, \`/autoreactor\``
         },
-        auto_msgs: {
-          title: "🔔 Automated Messages & Tracking",
+        stats: {
+          title: `${CUSTOM_EMOJI.rank} Stats, Messages & Invites`,
           desc:
-            "**Uses & Functionality:** Automated announcements, invite tracking & level cards.\n\n" +
-            "• **Invite Tracker & Invite Msg Log:** Tracks real/fake/left invites & logs activity.\n" +
-            "• **Welcome Auto Msg, Goodbye Auto Msg, Boost Auto Msg & Level Auto Msg:** Automated server & level notifications.\n" +
-            "• **Commands:** `/setmessage`, `/setchannel`, `/invite`, `/invitedashboard`, `/level`, `/leaderboard`, `/messages`, `/afk`"
+            `${CUSTOM_EMOJI.arrow13} **Activity:** \`/level\`, \`/leaderboard\`, \`/messages\`, \`/afk\`\n` +
+            `${CUSTOM_EMOJI.arrow13} **Invites:** \`/invite\`, \`/invitedashboard\``
         },
-        economy_games: {
-          title: "🦖 Dino Economy, Battles, Gambling & Arcade",
+        games: {
+          title: `${CUSTOM_EMOJI.game} Dino Economy, Battles & Games`,
           desc:
-            "**Uses & Functionality:** 30 dinosaurs across 6 tiers, crates, weapons, global auctions, PvP/wild battles & mini-games.\n\n" +
-            `• **Prefix & Dinos:** \`/prefix select\`, \`${activePrefix} hunt\`, \`${activePrefix} zoo\`, \`${activePrefix} team\`, \`${activePrefix} open\`, \`${activePrefix} equip\`, \`${activePrefix} daily\`, \`${activePrefix} quest\`, \`${activePrefix} auction\`\n` +
-            `• **Battles & Games:** \`${activePrefix} battle\`, \`${activePrefix} coinflip\`, \`${activePrefix} spin\`, \`${activePrefix} mines\`, \`${activePrefix} rps\`, \`${activePrefix} chess\`, \`${activePrefix} uno\`, \`${activePrefix} typingrace\`, \`/tictactoe\`, \`/wordle\`, \`/guess\`, \`/snake\``
+            `${CUSTOM_EMOJI.arrow13} **Dinos & Auction:** \`${activePrefix} hunt\`, \`${activePrefix} zoo\`, \`${activePrefix} team\`, \`${activePrefix} open\`, \`${activePrefix} equip\`, \`${activePrefix} daily\`, \`${activePrefix} quest\`, \`${activePrefix} auction\`\n` +
+            `${CUSTOM_EMOJI.arrow13} **Games:** \`${activePrefix} battle\`, \`${activePrefix} coinflip\`, \`${activePrefix} spin\`, \`${activePrefix} mines\`, \`${activePrefix} rps\`, \`${activePrefix} chess\`, \`${activePrefix} uno\`, \`${activePrefix} typingrace\`, \`/tictactoe\`, \`/wordle\`, \`/guess\`, \`/snake\``
         },
-        tickets_info: {
-          title: "🎫 Tickets, Rules, T&C & Giveaways",
+        mod: {
+          title: `${CUSTOM_EMOJI.chatModeration} Moderation & Utilities`,
           desc:
-            "**Uses & Functionality:** Support tickets, claim lock, CEO/Owner escalation, bot rules & T&C.\n\n" +
-            "• **Commands:** `/panel`, `/elevate`, `/rules`, `/tac`, `/gstart`, `/greroll`, `/leveladd`, `/help`"
+            `${CUSTOM_EMOJI.arrow13} **Punishments:** \`/warn\`, \`/warnlist\`, \`/removewarn\`, \`/clearwarn\`, \`/mute\`, \`/unmute\`, \`/mutehistory\`, \`/ban\`, \`/unban\`, \`/banhistory\`\n` +
+            `${CUSTOM_EMOJI.arrow13} **Cleanup & Events:** \`/purge\`, \`/dlt msg\`, \`/gstart\`, \`/greroll\`, \`/leveladd\``
         }
       };
 
       const overviewEmbed = new EmbedBuilder()
-        .setColor(0x2B2D31)
-        .setTitle(`Hello, I'm ${interaction.client.user.username}`)
+        .setColor(0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.cyanAnim} Hello, I'm ${interaction.client.user.username}`)
         .setThumbnail(THUMBNAIL)
         .setDescription(
-          `• **Prefix for this server:** \`${activePrefix}\`\n` +
-          `• **Set prefix with:** \`/prefix select\`\n` +
-          `• **Manage modules with:** \`/module\` (PIN confirmed)\n\n` +
-          "💬 » **General & Info** (`/rules`, `/tac`, `/help`)\n" +
-          "🔨 » **Moderation & AutoMod** (`Auto Ban/Mute/Warn`, `Anti Spam/Links/Chats`)\n" +
-          "⚔️ » **Antinuke & Security** (`Anti Auto Nuke`, `Anti Deletion`, `/setpin`, `/staff`)\n" +
-          "🎫 » **Tickets & Escalation** (`/panel`, `/elevate`, transcripts)\n" +
-          "🔔 » **Welcome & Boost** (`Welcome Auto Msg`, `Goodbye Auto Msg`, `Boost Auto Msg`)\n" +
-          "📌 » **Logging & Tracking** (`Invite Tracker`, `Invite Msg Log`, `Level Auto Msg`)\n" +
-          "🎮 » **Games & Gambling** (`battle`, `coinflip`, `spin`, `mines`, `rps`, `chess`, `uno`, `typingrace`)\n" +
-          "🐾 » **Dino Economy & Auction** (`hunt`, `zoo`, `team`, `open`, `equip`, `daily`, `quest`, `auction`)\n" +
-          "📊 » **Stats & Leaderboards** (`/level`, `/leaderboard`, `/messages`, `/afk`, `/invite`)\n" +
-          "🎁 » **Giveaways & Setup** (`/gstart`, `/greroll`, `/setchannel`, `/setmessage`, `/badword`)"
+          `${CUSTOM_EMOJI.arrow13} **Prefix for this server:** \`${activePrefix}\`\n` +
+          `${CUSTOM_EMOJI.arrow13} **Set prefix with:** \`/prefix select\`\n` +
+          `${CUSTOM_EMOJI.arrow13} **Manage modules with:** \`/module\`\n\n` +
+          `${CUSTOM_EMOJI.announcement} ${CUSTOM_EMOJI.arrow13} **General & Info** (\`/rules\`, \`/tac\`, \`/help\`)\n` +
+          `${CUSTOM_EMOJI.chatModeration} ${CUSTOM_EMOJI.arrow13} **Moderation & AutoMod** (\`/badword\`, \`/warn\`, \`/mute\`, \`/ban\`)\n` +
+          `${CUSTOM_EMOJI.settings} ${CUSTOM_EMOJI.arrow13} **Setup & Security** (\`/module\`, \`/setpin\`, \`/staff\`, \`/setchannel\`)\n` +
+          `${CUSTOM_EMOJI.option} ${CUSTOM_EMOJI.arrow13} **Tickets & Escalation** (\`/panel\`, \`/elevate\`, transcripts)\n` +
+          `${CUSTOM_EMOJI.notification} ${CUSTOM_EMOJI.arrow13} **Triggers & Messages** (\`/autoresponder\`, \`/autoreactor\`, \`/setmessage\`)\n` +
+          `${CUSTOM_EMOJI.game} ${CUSTOM_EMOJI.arrow13} **Games & Gambling** (\`battle\`, \`coinflip\`, \`spin\`, \`mines\`, \`rps\`, \`chess\`, \`uno\`, \`typingrace\`)\n` +
+          `${CUSTOM_EMOJI.moneyAnim} ${CUSTOM_EMOJI.arrow13} **Dino Economy & Auction** (\`hunt\`, \`zoo\`, \`team\`, \`open\`, \`equip\`, \`daily\`, \`quest\`, \`auction\`)\n` +
+          `${CUSTOM_EMOJI.rank} ${CUSTOM_EMOJI.arrow13} **Stats & Leaderboards** (\`/level\`, \`/leaderboard\`, \`/messages\`, \`/afk\`, \`/invite\`)\n` +
+          `${CUSTOM_EMOJI.giveaway} ${CUSTOM_EMOJI.arrow13} **Giveaways & Purge** (\`/gstart\`, \`/greroll\`, \`/purge\`, \`/dlt msg\`)`
         )
         .setFooter({ text: "Powered by Innovexa Studio" })
         .setTimestamp();
-
-      const moduleMenu = new StringSelectMenuBuilder()
-        .setCustomId("help_module_select")
-        .setPlaceholder("↳ Select a module to see")
-        .addOptions([
-          { label: "AutoMod & Protection", value: "mod_auto", emoji: "🔨", description: "Auto ban/mute/warn, anti spam/links/chats" },
-          { label: "Antinuke & Deletion Guard", value: "antinuke_mod", emoji: "⚔️", description: "Dual punishment & log channel alerts" },
-          { label: "Automated Msgs & Tracking", value: "auto_msgs", emoji: "🔔", description: "Invites, welcome, goodbye, boost & level msgs" },
-          { label: "Dino Economy & Games", value: "economy_games", emoji: "🦖", description: "Hunt, zoo, auctions, battles & mini-games" },
-          { label: "Tickets, Rules & Giveaways", value: "tickets_info", emoji: "🎫", description: "Tickets, /elevate, /rules, /tac & giveaways" }
-        ]);
 
       const categoryMenu = new StringSelectMenuBuilder()
         .setCustomId("help_category_select")
         .setPlaceholder("↳ Select a category to see")
         .addOptions([
-          { label: "Overview", value: "overview", emoji: "📖", description: "Main directory overview" },
-          { label: "General & Info", value: "info", emoji: "🌐", description: "Rules, T&C, help & tickets" },
-          { label: "Setup & Modules", value: "setup", emoji: "⚙️", description: "/module, /prefix, /setpin, /staff & channels" },
-          { label: "Stats & Invites", value: "stats", emoji: "📊", description: "Levels, leaderboards, messages, AFK & invites" },
-          { label: "Battles & Games", value: "games", emoji: "🎮", description: "Battles, gambling, RPS, chess, UNO & typingrace" },
-          { label: "Staff & Moderation", value: "mod", emoji: "🛡️", description: "Warns, mutes, bans, badwords & giveaways" }
+          { label: "Overview", value: "overview", description: "Main command overview" },
+          { label: "General & Info", value: "info", description: "Rules, T&C, help & tickets" },
+          { label: "Setup & Security", value: "setup", description: "/module, /prefix, /setpin, /staff & triggers" },
+          { label: "Stats & Invites", value: "stats", description: "Levels, leaderboards, messages & invites" },
+          { label: "Dino Economy & Games", value: "games", description: "Dinos, auctions, battles & mini-games" },
+          { label: "Moderation & Purge", value: "mod", description: "Warns, mutes, bans, purge & giveaways" }
         ]);
 
-      const row1 = new ActionRowBuilder().addComponents(moduleMenu);
-      const row2 = new ActionRowBuilder().addComponents(categoryMenu);
+      const categoryRow = new ActionRowBuilder().addComponents(categoryMenu);
 
       const helpMsg = await interaction.reply({
         embeds: [overviewEmbed],
-        components: [row1, row2],
-        fetchReply: true
-      });
+        components: [categoryRow],
+        withResponse: true
+      }).then(r => r.resource?.message || interaction.fetchReply());
 
       const collector = helpMsg.createMessageComponentCollector({
         filter: i => i.user.id === interaction.user.id,
@@ -4040,48 +4129,32 @@ if (commandName === "prefix") {
       });
 
       collector.on("collect", async i => {
-        if (i.customId === "help_module_select") {
-          const picked = HELP_MODULES[i.values[0]];
-          if (!picked) return;
-          const modEmbed = new EmbedBuilder()
-            .setColor(0x7C3AED)
-            .setTitle(picked.title)
-            .setDescription(picked.desc)
-            .setFooter({ text: `Prefix: "${activePrefix}" • Powered by Innovexa Studio` })
-            .setTimestamp();
-          await i.update({ embeds: [modEmbed], components: [row1, row2] }).catch(() => {});
-        } else if (i.customId === "help_category_select") {
+        if (i.customId === "help_category_select") {
           const val = i.values[0];
           if (val === "overview") {
-            await i.update({ embeds: [overviewEmbed], components: [row1, row2] }).catch(() => {});
+            await i.update({ embeds: [overviewEmbed], components: [categoryRow] }).catch(() => {});
           } else {
-            const matchedKey = val === "info" ? "tickets_info"
-              : val === "setup" ? "antinuke_mod"
-              : val === "stats" ? "auto_msgs"
-              : val === "games" ? "economy_games"
-              : "mod_auto";
-            const picked = HELP_MODULES[matchedKey];
+            const picked = HELP_CATEGORIES[val];
+            if (!picked) return;
             const catEmbed = new EmbedBuilder()
-              .setColor(0x7C3AED)
+              .setColor(0x00A8FC)
               .setTitle(picked.title)
               .setDescription(picked.desc)
-              .setFooter({ text: `Category: ${val} • Powered by Innovexa Studio` })
+              .setFooter({ text: `Prefix: "${activePrefix}" • Powered by Innovexa Studio` })
               .setTimestamp();
-            await i.update({ embeds: [catEmbed], components: [row1, row2] }).catch(() => {});
+            await i.update({ embeds: [catEmbed], components: [categoryRow] }).catch(() => {});
           }
         }
       });
 
       collector.on("end", async () => {
         await helpMsg.edit({
-          components: [
-            new ActionRowBuilder().addComponents(moduleMenu.setDisabled(true)),
-            new ActionRowBuilder().addComponents(categoryMenu.setDisabled(true))
-          ]
+          components: [new ActionRowBuilder().addComponents(categoryMenu.setDisabled(true))]
         }).catch(() => {});
       });
       return;
     }
+
     /* --- LEVEL --- */
     if (commandName === "level") {
       const targetUser = interaction.options.getUser("user") || interaction.user;
@@ -4822,6 +4895,7 @@ if (commandName === "prefix") {
     }
 
     /* --- MESSAGES STATS --- */
+    /* --- MESSAGES STATS --- */
     if (commandName === "messages") {
       const targetUser = interaction.options.getUser("user") || interaction.user;
       const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
@@ -4829,18 +4903,18 @@ if (commandName === "prefix") {
       const resets = getResetTimers();
 
       const embed = new EmbedBuilder()
-        .setColor(0x2B2D31)
-        .setTitle(`${targetMember?.displayName || targetUser.username}'s Messages`)
+        .setColor(0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.chat} ${targetMember?.displayName || targetUser.username}'s Messages`)
         .setThumbnail(targetUser.displayAvatarURL({ dynamic: true, size: 256 }))
         .setDescription(
-          "❯ **Message Statistics**\n\n" +
-          `**All Time** • \`${(stats.allTime || 0).toLocaleString()}\` messages\n` +
-          `**This Month** • \`${(stats.monthly || 0).toLocaleString()}\` messages\n` +
-          `**This Week** • \`${(stats.weekly || 0).toLocaleString()}\` messages\n` +
-          `**Today** • \`${(stats.today || 0).toLocaleString()}\` messages\n\n` +
-          "✦ **Next Reset**\n" +
+          `${CUSTOM_EMOJI.arrow13} **Message Statistics**\n\n` +
+          `${CUSTOM_EMOJI.chat} **All Time** • \`${(stats.allTime || 0).toLocaleString()}\` messages\n` +
+          `${CUSTOM_EMOJI.rank} **This Month** • \`${(stats.monthly || 0).toLocaleString()}\` messages\n` +
+          `${CUSTOM_EMOJI.notification} **This Week** • \`${(stats.weekly || 0).toLocaleString()}\` messages\n` +
+          `${CUSTOM_EMOJI.twinkleAnim} **Today** • \`${(stats.today || 0).toLocaleString()}\` messages\n\n` +
+          `${CUSTOM_EMOJI.settings} **Next Reset**\n` +
           `Daily: \`${resets.daily}\` • Weekly: \`${resets.weekly}\` • Monthly: \`${resets.monthly}\`\n\n` +
-          `*Your message statistics • <t:${Math.floor(Date.now() / 1000)}:R>*`
+          `*Message statistics • <t:${Math.floor(Date.now() / 1000)}:R>*`
         );
 
       return interaction.reply({ embeds: [embed] });
@@ -4866,7 +4940,7 @@ if (commandName === "prefix") {
     /* --- REAL-TIME LEADERBOARD --- */
     if (commandName === "leaderboard") {
       function generateLeaderboardEmbed(mode) {
-        const medals = ["#1", "#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9", "#10"];
+        const ranks = ["#1", "#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9", "#10"];
         let listText = "";
         let userStandingText = "";
 
@@ -4877,39 +4951,38 @@ if (commandName === "prefix") {
 
           const top10 = sorted.slice(0, 10);
           listText = top10.length > 0
-            ? top10.map(([id, d], i) => `${medals[i]} <@${id}> • **${(d.today || 0).toLocaleString()} Messages**`).join("\n\n")
+            ? top10.map(([id, d], i) => `${CUSTOM_EMOJI.chat} **${ranks[i]}** <@${id}> • **${(d.today || 0).toLocaleString()} Messages**`).join("\n\n")
             : "*No chat messages recorded today.*";
 
           const rankIdx = sorted.findIndex(([id]) => id === interaction.user.id);
           const userCount = messageStats[interaction.user.id]?.today || 0;
           const userRank = rankIdx !== -1 ? rankIdx + 1 : sorted.length + 1;
-          userStandingText = `⭐ **Your Standing: #${userRank} of ${Math.max(sorted.length, 1)}** ${interaction.user} • **${userCount.toLocaleString()} Messages**`;
+          userStandingText = `${CUSTOM_EMOJI.rank} **Your Standing: #${userRank} of ${Math.max(sorted.length, 1)}** ${interaction.user} • **${userCount.toLocaleString()} Messages**`;
         } else {
           const sorted = Object.entries(levels)
             .sort(([, a], [, b]) => (b.level - a.level) || (b.xp - a.xp));
 
           const top10 = sorted.slice(0, 10);
           listText = top10.length > 0
-            ? top10.map(([id, d], i) => `${medals[i]} <@${id}> • **Level ${d.level}** • **${(d.xp || 0).toLocaleString()} XP**`).join("\n\n")
+            ? top10.map(([id, d], i) => `${CUSTOM_EMOJI.congratsAnim} **${ranks[i]}** <@${id}> • **Level ${d.level}** • **${(d.xp || 0).toLocaleString()} XP**`).join("\n\n")
             : "*No leveling data registered yet.*";
 
           const rankIdx = sorted.findIndex(([id]) => id === interaction.user.id);
           const userLvl = levels[interaction.user.id]?.level || 1;
           const userXp = levels[interaction.user.id]?.xp || 0;
           const userRank = rankIdx !== -1 ? rankIdx + 1 : sorted.length + 1;
-          userStandingText = `⭐ **Your Standing: #${userRank} of ${Math.max(sorted.length, 1)}** ${interaction.user} • **Level ${userLvl} • ${userXp.toLocaleString()} XP**`;
+          userStandingText = `${CUSTOM_EMOJI.rank} **Your Standing: #${userRank} of ${Math.max(sorted.length, 1)}** ${interaction.user} • **Level ${userLvl} • ${userXp.toLocaleString()} XP**`;
         }
 
         return new EmbedBuilder()
           .setColor(0x00A8FC)
-          .setTitle(mode === "daily" ? "💬 Daily Chat Leaderboard" : "XP & Level Leaderboard")
+          .setTitle(mode === "daily" ? `${CUSTOM_EMOJI.chat} Daily Chat Leaderboard` : `${CUSTOM_EMOJI.rank} XP & Level Leaderboard`)
           .setDescription(
-            "*The rankings are being updated in real-time!*\n\n" +
+            `${CUSTOM_EMOJI.arrow13} *Rankings update in real time.*\n\n` +
             listText + "\n\n" +
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n" +
             userStandingText
           )
-          .setFooter({ text: "Page 1/1 | Real-Time Leaderboard" })
+          .setFooter({ text: "Page 1/1 • Real-Time Leaderboard" })
           .setTimestamp();
       }
 
@@ -4919,19 +4992,14 @@ if (commandName === "prefix") {
             new ButtonBuilder()
               .setCustomId("lb_levels")
               .setLabel("Top XP & Levels")
-              .setEmoji("🏆")
               .setStyle(active === "levels" ? ButtonStyle.Primary : ButtonStyle.Secondary),
             new ButtonBuilder()
               .setCustomId("lb_daily")
               .setLabel("Daily Chat (Today)")
-              .setEmoji("💬")
-              .setStyle(active === "daily" ? ButtonStyle.Primary : ButtonStyle.Secondary)
-          ),
-          new ActionRowBuilder().addComponents(
+              .setStyle(active === "daily" ? ButtonStyle.Primary : ButtonStyle.Secondary),
             new ButtonBuilder()
               .setCustomId("lb_refresh")
               .setLabel("Refresh")
-              .setEmoji("🔄")
               .setStyle(ButtonStyle.Secondary)
           )
         ];
@@ -4941,8 +5009,8 @@ if (commandName === "prefix") {
       const replyMsg = await interaction.reply({
         embeds: [generateLeaderboardEmbed(currentMode)],
         components: getButtons(currentMode),
-        fetchReply: true
-      });
+        withResponse: true
+      }).then(r => r.resource?.message || interaction.fetchReply());
 
       const collector = replyMsg.createMessageComponentCollector({
         filter: (i) => i.user.id === interaction.user.id,
@@ -4969,7 +5037,6 @@ if (commandName === "prefix") {
 
       return;
     }
-  }
 
   /* =========================================================
      VOICE CONTROL PANEL & TICKETS: DROPDOWN MENUS
