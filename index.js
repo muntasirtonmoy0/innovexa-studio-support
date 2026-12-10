@@ -276,6 +276,48 @@ function getModuleUpdateChannel(guild, preferredKey = null) {
 const pendingModuleSelections = new Map();
 const spamTracker = new Map();
 
+/* =========================================================
+   CUSTOM EMOJI PALETTE (1 - 36)
+========================================================= */
+const CUSTOM_EMOJI = {
+  announcement: "<:Announcement:1579161477108072588>",
+  giveawayReact: "<:Glveaway_react:1579161587590242504>",
+  home: "<:Home:1579161117643776141>",
+  option: "<:Option:1579161425698365493>",
+  share: "<:Share:1579161371772321822>",
+  boostStatic: "<:boost:1579160796477526206>",
+  giveaway: "<:giveaway:1579160945513599078>",
+  pinLock: "<:pin_lock:1579160347703517416>",
+  pinUnlock: "<:pin_unlock:1579160283488850153>",
+  shop: "<:shop:1579160103246897363>",
+  boostAnim: "<a:Boost:1578809546724483112>",
+  cyanAnim: "<a:CYAN:1578809220814340186>",
+  shubnubAnim: "<a:Shubnub:1578810454443040838>",
+  heartBlueAnim: "<a:a_heart_blue:1578805917129113701>",
+  arrow123: "<a:arrow_123:1578804707491578080>",
+  arrow13: "<a:arrow_13:1578804549567778888>",
+  checkAnim: "<a:emoji_147:1578806831252508823>",
+  crossAnim: "<a:ewno:1578810847109718206>",
+  pinAnim: "<a:pin_a:1507788340856885369>",
+  onlineAnim: "<a:Online:1578809013280440531>",
+  offlineAnim: "<a:offline:1578809084361056407>",
+  congratsAnim: "<a:congrats:1578805614040064041>",
+  arrowStatic: "<a:arrow:1507782135212150845>",
+  redArrowAnim: "<a:red_arrow:1507787736554410126>",
+  magicBookAnim: "<a:magic_book:1507790392945410299>",
+  noteAnim: "<a:861488007927693313:1578807823276449894>",
+  disclaimerAnim: "<a:disclaimer_a:1507787788526026852>",
+  warningAnim: "<a:Warning:1578811100923695175>",
+  twinkleAnim: "<a:twinkle_twinkle:1507788149030392000>",
+  moneyAnim: "<a:MoneySoaring:1579292948426920106>",
+  rank: "<:rank:1579570295587741848>",
+  game: "<:game:1579570323391520930>",
+  notification: "<:notification:1579570352399319050>",
+  chatModeration: "<:chatmoderation:1579570384917758052>",
+  chat: "<:chat:1579570413959127120>",
+  settings: "<:settings:1579570443453595770>"
+};
+
 const MODULE_ONLINE_EMOJI = "<a:Online:1578809013280440531>";
 const MODULE_OFFLINE_EMOJI = "<a:offline:1578809084361056407>";
 
