@@ -1040,11 +1040,11 @@ const DINO_TIERS = {
     baseAtk: 18,
     baseHeal: 8,
     dinos: [
-      { id: "compsognathus", name: "Compsognathus", emoji: "🦎" },
-      { id: "gallimimus", name: "Gallimimus", emoji: "🦃" },
-      { id: "pachycephalosaurus", name: "Pachycephalosaurus", emoji: "🐏" },
-      { id: "parasaurolophus", name: "Parasaurolophus", emoji: "🦕" },
-      { id: "microraptor", name: "Microraptor", emoji: "🐦" }
+      { id: "compsognathus", name: "Compsognathus", emoji: "<:Compsognathus:1580458110391164980>" },
+      { id: "gallimimus", name: "Gallimimus", emoji: "<:Gallimimus:1580458200656773221>" },
+      { id: "pachycephalosaurus", name: "Pachycephalosaurus", emoji: "<:Pachycephalosaurus:1580458948211773562>" },
+      { id: "parasaurolophus", name: "Parasaurolophus", emoji: "<:Parasaurolophus:1580459010077753435>" },
+      { id: "microraptor", name: "Microraptor", emoji: "<:Microraptor:1580458471357153300>" }
     ]
   },
   uncommon: {
@@ -1055,11 +1055,11 @@ const DINO_TIERS = {
     baseAtk: 26,
     baseHeal: 12,
     dinos: [
-      { id: "dilophosaurus", name: "Dilophosaurus", emoji: "🐍" },
-      { id: "iguanodon", name: "Iguanodon", emoji: "🦖" },
-      { id: "ankylosaurus", name: "Ankylosaurus", emoji: "🛡️" },
-      { id: "stegosaurus", name: "Stegosaurus", emoji: "🌿" },
-      { id: "baryonyx", name: "Baryonyx", emoji: "🐊" }
+      { id: "dilophosaurus", name: "Dilophosaurus", emoji: "<:Dilophosaurus:1580458148139900978>" },
+      { id: "iguanodon", name: "Iguanodon", emoji: "<:Iguanodon:1580458323751206912>" },
+      { id: "ankylosaurus", name: "Ankylosaurus", emoji: "<:Ankylosaurus:1580458008494866515>" },
+      { id: "stegosaurus", name: "Stegosaurus", emoji: "<:Stegosaurus:1580460001707827221>" },
+      { id: "baryonyx", name: "Baryonyx", emoji: "<:Baryonyx:1580458039436255342>" }
     ]
   },
   rare: {
@@ -1070,11 +1070,11 @@ const DINO_TIERS = {
     baseAtk: 36,
     baseHeal: 18,
     dinos: [
-      { id: "velociraptor", name: "Velociraptor", emoji: "⚡" },
-      { id: "triceratops", name: "Triceratops", emoji: "🦏" },
-      { id: "carnotaurus", name: "Carnotaurus", emoji: "🐂" },
-      { id: "allosaurus", name: "Allosaurus", emoji: "🦷" },
-      { id: "pteranodon", name: "Pteranodon", emoji: "🦅" }
+      { id: "velociraptor", name: "Velociraptor", emoji: "<:Velociraptor:1580460359754453023>" },
+      { id: "triceratops", name: "Triceratops", emoji: "<:Triceratops:1580459512035541124>" },
+      { id: "carnotaurus", name: "Carnotaurus", emoji: "<:Carnotaurus:1580458073292537856>" },
+      { id: "allosaurus", name: "Allosaurus", emoji: "<:Allosaurus:1580457961191383152>" },
+      { id: "pteranodon", name: "Pteranodon", emoji: "<:Pteranodon:1580459073369931938>" }
     ]
   },
   epic: {
@@ -1085,11 +1085,11 @@ const DINO_TIERS = {
     baseAtk: 50,
     baseHeal: 25,
     dinos: [
-      { id: "trex", name: "Tyrannosaurus Rex", emoji: "👑" },
-      { id: "spinosaurus", name: "Spinosaurus", emoji: "🌊" },
-      { id: "therizinosaurus", name: "Therizinosaurus", emoji: "🗡️" },
-      { id: "kentrosaurus", name: "Kentrosaurus", emoji: "🌵" },
-      { id: "mosasaurus", name: "Mosasaurus", emoji: "🦈" }
+      { id: "trex", name: "Tyrannosaurus Rex", emoji: "<:Tyrannosaurus_Rex:1580460104694632579>" },
+      { id: "spinosaurus", name: "Spinosaurus", emoji: "<:Spinosaurus:1580459126167965796>" },
+      { id: "therizinosaurus", name: "Therizinosaurus", emoji: "<:Therizinosaurus:1580459432360280064>" },
+      { id: "kentrosaurus", name: "Kentrosaurus", emoji: "<:Kentrosaurus:1580458376628801646>" },
+      { id: "mosasaurus", name: "Mosasaurus", emoji: "<:Mosasaurus:1580458890687160337>" }
     ]
   },
   legendary: {
@@ -1100,11 +1100,11 @@ const DINO_TIERS = {
     baseAtk: 68,
     baseHeal: 36,
     dinos: [
-      { id: "giganotosaurus", name: "Giganotosaurus", emoji: "🔥" },
-      { id: "brachiosaurus", name: "Brachiosaurus", emoji: "🏔️" },
-      { id: "argentinosaurus", name: "Argentinosaurus", emoji: "🌋" },
-      { id: "indominus", name: "Indominus Rex", emoji: "🌑" },
-      { id: "quetzalcoatlus", name: "Quetzalcoatlus", emoji: "🌩️" }
+      { id: "giganotosaurus", name: "Giganotosaurus", emoji: "<:Giganotosaurus:1580458241295384648>" },
+      { id: "brachiosaurus", name: "Brachiosaurus", emoji: "<:Brachiosaurus:1580460885518848091>" },
+      { id: "argentinosaurus", name: "Argentinosaurus", emoji: "<:Argentinosaurus:1580460655859736667>" },
+      { id: "indominus", name: "Indominus Rex", emoji: "<:Indominus_Rex:1580461007656976434>" },
+      { id: "quetzalcoatlus", name: "Quetzalcoatlus", emoji: "<:Quetzalcoatlus:1580461110098665554>" }
     ]
   },
   mythic: {
@@ -1115,11 +1115,11 @@ const DINO_TIERS = {
     baseAtk: 92,
     baseHeal: 52,
     dinos: [
-      { id: "chrono_rex", name: "Chrono Rex", emoji: "⏳" },
-      { id: "astral_wyvern", name: "Astral Wyvern", emoji: "✨" },
-      { id: "abyssal_leviathan", name: "Abyssal Leviathan", emoji: "🌌" },
-      { id: "solar_titan", name: "Solar Titan", emoji: "☀️" },
-      { id: "omega_drake", name: "Omega Drake", emoji: "🐉" }
+      { id: "chrono_rex", name: "Chrono Rex", emoji: "<:Chrono_Rex:1580460961477697556>" },
+      { id: "astral_wyvern", name: "Astral Wyvern", emoji: "<:Astral_Wyvern:1580460837200728125>" },
+      { id: "abyssal_leviathan", name: "Abyssal Leviathan", emoji: "<:Abyssal_Leviathan:1580460545885339771>" },
+      { id: "solar_titan", name: "Solar Titan", emoji: "<:Solar_Titan:1580461152633364670>" },
+      { id: "omega_drake", name: "Omega Drake", emoji: "<:Omega_Drake:1580461066071318598>" }
     ]
   }
 };
@@ -1258,7 +1258,7 @@ function getEquippedWeapon(u) {
 function performHunt(userId) {
   const u = getEconomyUser(userId);
   if (u.balance < HUNT_COST) {
-    return { ok: false, text: `❌ Hunting costs **${HUNT_COST}** currency. You have **${u.balance.toLocaleString()}**.` };
+    return { ok: false, text: `${CUSTOM_EMOJI.crossAnim} Hunting costs **${HUNT_COST}** currency. You have **${u.balance.toLocaleString()}**.` };
   }
 
   u.balance -= HUNT_COST;
@@ -1284,14 +1284,14 @@ function performHunt(userId) {
   saveEconomy();
   advanceQuest(userId, "hunt", 1);
 
-  const lines = caught.map(d => `• ${d.emoji} **${d.name}** (*${d.tierLabel}*)`);
+  const lines = caught.map(d => `${CUSTOM_EMOJI.arrow13} ${d.emoji} **${d.name}** (*${d.tierLabel}*)`);
   const embed = new EmbedBuilder()
-    .setColor(caught[0]?.tierData?.color || 0x8600FF)
-    .setTitle("🏹 Dinosaur Hunt Results")
+    .setColor(caught[0]?.tierData?.color || 0x00A8FC)
+    .setTitle(`${CUSTOM_EMOJI.game} Dinosaur Hunt Results`)
     .setDescription(
-      `Spent **${HUNT_COST}** currency • Gems: **${u.gems}** (*${rolls} roll(s)*)\n\n` +
+      `${CUSTOM_EMOJI.moneyAnim} Spent **${HUNT_COST}** currency • ${CUSTOM_EMOJI.boostAnim} Gems: **${u.gems}** (*${rolls} roll(s)*)\n\n` +
       `${lines.join("\n")}` +
-      (bonusDrop ? `\n\n✨ Bonus Find: ${bonusDrop}` : "")
+      (bonusDrop ? `\n\n${CUSTOM_EMOJI.twinkleAnim} **Bonus Find:** ${bonusDrop}` : "")
     )
     .setFooter({ text: `Balance: ${u.balance.toLocaleString()}` })
     .setTimestamp();
@@ -1312,25 +1312,25 @@ function buildZooEmbed(targetUser) {
       ? ownedInTier.map(d => `${d.emoji} ${d.name} **x${d.count}**`).join(" • ")
       : "*None caught yet*";
 
-    return `**${tData.label}:** ${text}`;
+    return `${CUSTOM_EMOJI.arrow13} **${tData.label}:** ${text}`;
   });
 
   const warriorText = u.warriors.length
     ? u.warriors.map((id, idx) => {
         const info = findDinoByIdOrName(id);
-        return `**#${idx + 1}** ${info ? `${info.emoji} ${info.name} (*${info.tierLabel}*)` : id}`;
+        return `${CUSTOM_EMOJI.rank} **#${idx + 1}** ${info ? `${info.emoji} ${info.name} (*${info.tierLabel}*)` : id}`;
       }).join("\n")
     : "*No warriors set yet (max 3)*";
 
   return new EmbedBuilder()
-    .setColor(0x8600FF)
-    .setTitle(`🦖 ${targetUser.username}'s Dino Zoo`)
+    .setColor(0x00A8FC)
+    .setTitle(`${CUSTOM_EMOJI.cyanAnim} ${targetUser.username}'s Dino Zoo`)
     .setThumbnail(targetUser.displayAvatarURL({ dynamic: true }))
     .setDescription(
-      `💰 **Balance:** ${u.balance.toLocaleString()} | 💎 **Gems:** ${u.gems} | 📦 **Lootboxes:** ${u.lootboxes} | 🧰 **Weapon Crates:** ${u.weaponCrates}\n` +
+      `${CUSTOM_EMOJI.moneyAnim} **Balance:** ${u.balance.toLocaleString()} | ${CUSTOM_EMOJI.boostAnim} **Gems:** ${u.gems} | 📦 **Lootboxes:** ${u.lootboxes} | 🧰 **Weapon Crates:** ${u.weaponCrates}\n` +
       `⚔️ **Equipped Weapon:** ${weapon ? `${weapon.emoji} **${weapon.name}** (+${weapon.atk} ATK, +${weapon.hp} HP, +${weapon.heal} Heal)` : "*None*"}\n\n` +
-      `**🛡️ Active Warriors (${u.warriors.length}/${MAX_WARRIORS}):**\n${warriorText}\n\n` +
-      `**🦕 Dinosaur Collection:**\n${tierSections.join("\n")}`
+      `${CUSTOM_EMOJI.shubnubAnim} **Active Warriors (${u.warriors.length}/${MAX_WARRIORS}):**\n${warriorText}\n\n` +
+      `${CUSTOM_EMOJI.magicBookAnim} **Dinosaur Collection:**\n${tierSections.join("\n")}`
     )
     .setTimestamp();
 }
@@ -1344,7 +1344,7 @@ function performDaily(userId) {
     const remainingMs = oneDay - (now - u.lastDaily);
     const hours = Math.floor(remainingMs / 3600000);
     const mins = Math.floor((remainingMs % 3600000) / 60000);
-    return { ok: false, text: `⏳ You already claimed your daily reward. Try again in **${hours}h ${mins}m**.` };
+    return { ok: false, text: `${CUSTOM_EMOJI.warningAnim} You already claimed your daily reward. Try again in **${hours}h ${mins}m**.` };
   }
 
   u.lastDaily = now;
@@ -1360,20 +1360,20 @@ function performDaily(userId) {
 
   return {
     ok: true,
-    text: `🎁 **Daily Reward Claimed!** You received **+${coinReward}** currency, **+${xpReward} XP**, and **+1 Lootbox**! Balance: **${u.balance.toLocaleString()}**.`
+    text: `${CUSTOM_EMOJI.congratsAnim} **Daily Reward Claimed!** You received ${CUSTOM_EMOJI.moneyAnim} **+${coinReward}** currency, ${CUSTOM_EMOJI.twinkleAnim} **+${xpReward} XP**, and 📦 **+1 Lootbox**! Balance: **${u.balance.toLocaleString()}**.`
   };
 }
 
 function buildQuestEmbed(targetUser) {
   const u = getEconomyUser(targetUser.id);
   const lines = u.quests.map((q, i) => {
-    const status = q.claimed ? "✅ Completed" : `${q.progress}/${q.target}`;
-    return `**${i + 1}. ${q.label}** — \`${status}\`\n└ Reward: **+${q.rewardCoins}** currency & **+${q.rewardXp}** XP`;
+    const status = q.claimed ? `${CUSTOM_EMOJI.checkAnim} Completed` : `\`${q.progress}/${q.target}\``;
+    return `${CUSTOM_EMOJI.arrow13} **${i + 1}. ${q.label}** — ${status}\n└ Reward: ${CUSTOM_EMOJI.moneyAnim} **+${q.rewardCoins}** currency & ${CUSTOM_EMOJI.twinkleAnim} **+${q.rewardXp}** XP`;
   });
 
   return new EmbedBuilder()
-    .setColor(0x8600FF)
-    .setTitle(`📜 ${targetUser.username}'s Daily Quests`)
+    .setColor(0x00A8FC)
+    .setTitle(`${CUSTOM_EMOJI.noteAnim} ${targetUser.username}'s Daily Quests`)
     .setDescription(lines.join("\n\n"))
     .setFooter({ text: "Quests reset every day" })
     .setTimestamp();
@@ -1382,18 +1382,18 @@ function buildQuestEmbed(targetUser) {
 function performOpenBox(userId, boxType) {
   const u = getEconomyUser(userId);
   if (boxType === "lootbox") {
-    if (u.lootboxes < 1) return { ok: false, text: "❌ You don't have any **Lootboxes**." };
+    if (u.lootboxes < 1) return { ok: false, text: `${CUSTOM_EMOJI.crossAnim} You don't have any **Lootboxes**.` };
     u.lootboxes -= 1;
     const gemsFound = Math.floor(Math.random() * 3) + 1;
     u.gems += gemsFound;
     const dino = rollRandomDino();
     u.dinos[dino.id] = (u.dinos[dino.id] || 0) + 1;
     saveEconomy();
-    return { ok: true, text: `📦 Opened a **Lootbox** and got **+${gemsFound} Gems** (Total: **${u.gems}**, boosts hunt finds!) and ${dino.emoji} **${dino.name}** (*${dino.tierLabel}*)!` };
+    return { ok: true, text: `📦 Opened a **Lootbox** and got ${CUSTOM_EMOJI.boostAnim} **+${gemsFound} Gems** (Total: **${u.gems}**, boosts hunt finds!) and ${dino.emoji} **${dino.name}** (*${dino.tierLabel}*)!` };
   }
 
   if (boxType === "weapon") {
-    if (u.weaponCrates < 1) return { ok: false, text: "❌ You don't have any **Weapon Crates**." };
+    if (u.weaponCrates < 1) return { ok: false, text: `${CUSTOM_EMOJI.crossAnim} You don't have any **Weapon Crates**.` };
     u.weaponCrates -= 1;
     const weapon = WEAPON_CATALOG[Math.floor(Math.random() * WEAPON_CATALOG.length)];
     if (!u.weapons.includes(weapon.id)) u.weapons.push(weapon.id);
@@ -1402,7 +1402,7 @@ function performOpenBox(userId, boxType) {
     return { ok: true, text: `🧰 Opened a **Weapon Crate** and unlocked ${weapon.emoji} **${weapon.name}** (+${weapon.atk} ATK, +${weapon.hp} HP, +${weapon.heal} Heal)!` };
   }
 
-  return { ok: false, text: "❌ Invalid crate type. Use `lootbox` or `weapon`." };
+  return { ok: false, text: `${CUSTOM_EMOJI.crossAnim} Invalid crate type. Use \`lootbox\` or \`weapon\`.` };
 }
 
 function settleExpiredAuctions() {
