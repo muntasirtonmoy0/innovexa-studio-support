@@ -2916,7 +2916,7 @@ client.on("messageCreate", async (message) => {
     }
   }
 
-  /* --- ANTI-SPAM MODULE --- */
+ /* --- ANTI-SPAM MODULE --- */
   if (!bypass && isModuleEnabled(message.guild.id, "anti_spam")) {
     const spamKey = `${message.guild.id}:${message.author.id}`;
     const now = Date.now();
@@ -2930,8 +2930,46 @@ client.on("messageCreate", async (message) => {
       if (isModuleEnabled(message.guild.id, "auto_mute")) {
         await member?.timeout(10 * 60 * 1000, "[Module] Anti-Spam burst detected").catch(() => {});
       }
-      const logCh = getModuleUpdateChannel(message.guild, "audit");
-      if (logCh) logCh.send(`🛡️ **Anti-Spam** muted ${message.author} (\`${message.author.id}\`) for rapid messaging in ${message.channel}.`).catch(() => {});
+
+      const TWO_MINUTES_MS = 2 * 60 * 1000;
+      const reasonText = "Rapid spam burst (6+ messages in 6 seconds)";
+
+      const chatEmbed = new EmbedBuilder()
+        .setColor(0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.warningAnim} 🔇 Anti-Spam Mute (10m)`)
+        .setDescription(
+          `${CUSTOM_EMOJI.arrow13} **User:** ${message.author}\n` +
+          `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}\n\n` +
+          `⏳ *This notice will automatically disappear in **2 minutes**.*`
+        )
+        .setTimestamp();
+
+      const chatNotice = await message.channel.send({
+        content: `${message.author}`,
+        embeds: [chatEmbed]
+      }).catch(() => null);
+
+      if (chatNotice) {
+        setTimeout(() => {
+          chatNotice.delete().catch(() => {});
+        }, TWO_MINUTES_MS);
+      }
+
+      const logCh =
+        (cfg.channels.audit && message.guild.channels.cache.get(cfg.channels.audit)) ||
+        getModuleUpdateChannel(message.guild, "audit");
+      if (logCh) {
+        const logEmbed = new EmbedBuilder()
+          .setColor(0x00A8FC)
+          .setTitle(`${CUSTOM_EMOJI.chatModeration} 🔇 Anti-Spam Log`)
+          .setDescription(
+            `${CUSTOM_EMOJI.arrow13} **User:** ${message.author} (\`${message.author.id}\`)\n` +
+            `${CUSTOM_EMOJI.arrow13} **Channel:** ${message.channel} (\`${message.channel.id}\`)\n` +
+            `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}`
+          )
+          .setTimestamp();
+        await logCh.send({ embeds: [logEmbed] }).catch(() => {});
+      }
       return;
     }
   }
