@@ -3802,24 +3802,20 @@ if (commandName === "prefix") {
       }
     }
 
-    /* --- LEVELADD (ADMIN ONLY) --- */
+    /* --- LEVELADD (ADMIN ONLY, PER SERVER) --- */
     if (commandName === "leveladd") {
       if (!isGuildAdmin(member)) return noPerm();
       if (!(await requireOwnerAuth(interaction))) return;
 
       const target = interaction.options.getUser("user");
       const amount = interaction.options.getInteger("amount");
-      const userId = target.id;
+      const lvlData = getGuildUserLevel(interaction.guildId, target.id);
 
-      if (!levels[userId]) {
-        levels[userId] = { xp: 0, level: 1 };
-      }
-
-      levels[userId].level += amount;
+      lvlData.level = Math.max(1, lvlData.level + amount);
       saveLevels();
 
       return interaction.reply(
-        `✅ ${target.tag} has been given **${amount} levels**! Now level **${levels[userId].level}**`
+        `✅ ${target.tag} has been given **${amount} levels** in **${interaction.guild.name}**! Now level **${lvlData.level}**`
       );
     }
 
@@ -4236,33 +4232,32 @@ if (commandName === "prefix") {
       return;
     }
 
-    /* --- LEVEL --- */
+   /* --- LEVEL (BOTH PER-SERVER & GLOBAL) --- */
     if (commandName === "level") {
       const targetUser = interaction.options.getUser("user") || interaction.user;
-      const userId = targetUser.id;
+      const serverLvl = getGuildUserLevel(interaction.guildId, targetUser.id);
+      const globalLvl = getGlobalUserLevel(targetUser.id);
 
-      if (!levels[userId]) {
-        levels[userId] = { xp: 0, level: 1 };
-      }
+      const neededServerXP = serverLvl.level * 100;
+      const neededGlobalXP = globalLvl.level * 100;
 
-      const userXP = levels[userId].xp;
-      const userLevel = levels[userId].level;
-      const neededXP = userLevel * 100;
+      const sPct = Math.min(10, Math.max(0, Math.floor((serverLvl.xp / neededServerXP) * 10)));
+      const gPct = Math.min(10, Math.max(0, Math.floor((globalLvl.xp / neededGlobalXP) * 10)));
 
-      const percent = Math.min(10, Math.max(0, Math.floor((userXP / neededXP) * 10)));
-      const filledBar = "█".repeat(percent);
-      const emptyBar = "░".repeat(10 - percent);
-      const progressBar = `${filledBar}${emptyBar}`;
+      const serverBar = `${"█".repeat(sPct)}${"░".repeat(10 - sPct)}`;
+      const globalBar = `${"█".repeat(gPct)}${"░".repeat(10 - gPct)}`;
 
       const embed = new EmbedBuilder()
-        .setColor(0x8600FF)
-        .setTitle("📊 Level Info")
+        .setColor(0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.rank} ${targetUser.username} • Server & Global Level`)
+        .setThumbnail(targetUser.displayAvatarURL({ dynamic: true }))
         .setDescription(
-          `👤 User: **${targetUser.tag}**\n` +
-          `⭐ Level: **${userLevel}**\n` +
-          `⚡ XP: **${userXP}/${neededXP}**\n\n` +
-          `📈 Progress:\n${progressBar}`
-        );
+          `${CUSTOM_EMOJI.arrow13} **Server (${interaction.guild.name}):** Level **${serverLvl.level}** • \`${serverLvl.xp}/${neededServerXP} XP\`\n` +
+          `${serverBar}\n\n` +
+          `${CUSTOM_EMOJI.arrow13} **Global (All Servers):** Level **${globalLvl.level}** • \`${globalLvl.xp}/${neededGlobalXP} XP\`\n` +
+          `${globalBar}`
+        )
+        .setTimestamp();
 
       return interaction.reply({ embeds: [embed] });
     }
@@ -5018,78 +5013,105 @@ if (commandName === "prefix") {
       });
     }
 
-    /* --- REAL-TIME LEADERBOARD --- */
-    if (commandName === "leaderboard") {
-      function generateLeaderboardEmbed(mode) {
+   if (commandName === "leaderboard") {
+      function generateLeaderboardEmbed(mode, scope) {
         const ranks = ["#1", "#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9", "#10"];
         let listText = "";
         let userStandingText = "";
 
         if (mode === "daily") {
-          const sorted = Object.entries(messageStats)
-            .filter(([, d]) => (d.today || 0) > 0)
+          const isGlobalMsg = scope === "global";
+          const entries = Object.entries(messageStats)
+            .filter(([, d]) => {
+              if (!d || (d.today || 0) <= 0) return false;
+              if (!isGlobalMsg && d.guildId && d.guildId !== interaction.guildId) return false;
+              return true;
+            })
             .sort(([, a], [, b]) => (b.today || 0) - (a.today || 0));
 
-          const top10 = sorted.slice(0, 10);
+          const top10 = entries.slice(0, 10);
           listText = top10.length > 0
             ? top10.map(([id, d], i) => `${CUSTOM_EMOJI.chat} **${ranks[i]}** <@${id}> • **${(d.today || 0).toLocaleString()} Messages**`).join("\n\n")
-            : "*No chat messages recorded today.*";
+            : `*No ${isGlobalMsg ? "global" : "server"} chat messages recorded today.*`;
 
-          const rankIdx = sorted.findIndex(([id]) => id === interaction.user.id);
+          const rankIdx = entries.findIndex(([id]) => id === interaction.user.id);
           const userCount = messageStats[interaction.user.id]?.today || 0;
-          const userRank = rankIdx !== -1 ? rankIdx + 1 : sorted.length + 1;
-          userStandingText = `${CUSTOM_EMOJI.rank} **Your Standing: #${userRank} of ${Math.max(sorted.length, 1)}** ${interaction.user} • **${userCount.toLocaleString()} Messages**`;
-        } else {
-          const sorted = Object.entries(levels)
-            .sort(([, a], [, b]) => (b.level - a.level) || (b.xp - a.xp));
+          const userRank = rankIdx !== -1 ? rankIdx + 1 : entries.length + 1;
+          userStandingText = `${CUSTOM_EMOJI.rank} **Your ${isGlobalMsg ? "Global" : "Server"} Standing: #${userRank} of ${Math.max(entries.length, 1)}** ${interaction.user} • **${userCount.toLocaleString()} Messages**`;
 
-          const top10 = sorted.slice(0, 10);
-          listText = top10.length > 0
-            ? top10.map(([id, d], i) => `${CUSTOM_EMOJI.congratsAnim} **${ranks[i]}** <@${id}> • **Level ${d.level}** • **${(d.xp || 0).toLocaleString()} XP**`).join("\n\n")
-            : "*No leveling data registered yet.*";
-
-          const rankIdx = sorted.findIndex(([id]) => id === interaction.user.id);
-          const userLvl = levels[interaction.user.id]?.level || 1;
-          const userXp = levels[interaction.user.id]?.xp || 0;
-          const userRank = rankIdx !== -1 ? rankIdx + 1 : sorted.length + 1;
-          userStandingText = `${CUSTOM_EMOJI.rank} **Your Standing: #${userRank} of ${Math.max(sorted.length, 1)}** ${interaction.user} • **Level ${userLvl} • ${userXp.toLocaleString()} XP**`;
+          return new EmbedBuilder()
+            .setColor(0x00A8FC)
+            .setTitle(`${CUSTOM_EMOJI.chat} ${isGlobalMsg ? "Global" : interaction.guild.name} • Daily Chat Leaderboard`)
+            .setDescription(
+              `${CUSTOM_EMOJI.arrow13} *Scope: **${isGlobalMsg ? "Global" : "Per-Server"}** • Updates in real time.*\n\n` +
+              listText + "\n\n" +
+              userStandingText
+            )
+            .setFooter({ text: `Page 1/1 • ${isGlobalMsg ? "Global Messages" : "Per-Server Messages"}` })
+            .setTimestamp();
         }
+
+        const isGlobalLvl = scope === "global";
+        const sourceObj = isGlobalLvl
+          ? globalLevels
+          : (levels[interaction.guildId] && typeof levels[interaction.guildId] === "object" ? levels[interaction.guildId] : {});
+
+        const sorted = Object.entries(sourceObj)
+          .sort(([, a], [, b]) => ((b.level || 1) - (a.level || 1)) || ((b.xp || 0) - (a.xp || 0)));
+
+        const top10 = sorted.slice(0, 10);
+        listText = top10.length > 0
+          ? top10.map(([id, d], i) => `${CUSTOM_EMOJI.congratsAnim} **${ranks[i]}** <@${id}> • **Level ${d.level || 1}** • **${(d.xp || 0).toLocaleString()} XP**`).join("\n\n")
+          : `*No ${isGlobalLvl ? "global" : "server"} leveling data registered yet.*`;
+
+        const rankIdx = sorted.findIndex(([id]) => id === interaction.user.id);
+        const curUserLvl = isGlobalLvl
+          ? getGlobalUserLevel(interaction.user.id)
+          : getGuildUserLevel(interaction.guildId, interaction.user.id);
+        const userRank = rankIdx !== -1 ? rankIdx + 1 : sorted.length + 1;
+        userStandingText = `${CUSTOM_EMOJI.rank} **Your ${isGlobalLvl ? "Global" : "Server"} Standing: #${userRank} of ${Math.max(sorted.length, 1)}** ${interaction.user} • **Level ${curUserLvl.level} • ${(curUserLvl.xp || 0).toLocaleString()} XP**`;
 
         return new EmbedBuilder()
           .setColor(0x00A8FC)
-          .setTitle(mode === "daily" ? `${CUSTOM_EMOJI.chat} Daily Chat Leaderboard` : `${CUSTOM_EMOJI.rank} XP & Level Leaderboard`)
+          .setTitle(`${CUSTOM_EMOJI.rank} ${isGlobalLvl ? "Global" : interaction.guild.name} • XP & Level Leaderboard`)
           .setDescription(
-            `${CUSTOM_EMOJI.arrow13} *Rankings update in real time.*\n\n` +
+            `${CUSTOM_EMOJI.arrow13} *Scope: **${isGlobalLvl ? "Global" : "Per-Server"}** • Updates in real time.*\n\n` +
             listText + "\n\n" +
             userStandingText
           )
-          .setFooter({ text: "Page 1/1 • Real-Time Leaderboard" })
+          .setFooter({ text: `Page 1/1 • ${isGlobalLvl ? "Global Levels" : "Per-Server Levels"}` })
           .setTimestamp();
       }
 
-      function getButtons(active) {
+      function getButtons(activeMode, activeScope) {
         return [
           new ActionRowBuilder().addComponents(
             new ButtonBuilder()
-              .setCustomId("lb_levels")
-              .setLabel("Top XP & Levels")
-              .setStyle(active === "levels" ? ButtonStyle.Primary : ButtonStyle.Secondary),
+              .setCustomId("lb_scope_server")
+              .setLabel("Per-Server")
+              .setStyle(activeScope === "server" ? ButtonStyle.Primary : ButtonStyle.Secondary),
+            new ButtonBuilder()
+              .setCustomId("lb_scope_global")
+              .setLabel("Global")
+              .setStyle(activeScope === "global" ? ButtonStyle.Primary : ButtonStyle.Secondary),
             new ButtonBuilder()
               .setCustomId("lb_daily")
-              .setLabel("Daily Chat (Today)")
-              .setStyle(active === "daily" ? ButtonStyle.Primary : ButtonStyle.Secondary),
+              .setLabel("Messages (Today)")
+              .setStyle(activeMode === "daily" ? ButtonStyle.Success : ButtonStyle.Secondary),
             new ButtonBuilder()
-              .setCustomId("lb_refresh")
-              .setLabel("Refresh")
-              .setStyle(ButtonStyle.Secondary)
+              .setCustomId("lb_levels")
+              .setLabel("Levels & XP")
+              .setStyle(activeMode === "levels" ? ButtonStyle.Success : ButtonStyle.Secondary)
           )
         ];
       }
 
       let currentMode = interaction.options.getString("type") || "levels";
+      let currentScope = "server";
+
       const replyMsg = await interaction.reply({
-        embeds: [generateLeaderboardEmbed(currentMode)],
-        components: getButtons(currentMode),
+        embeds: [generateLeaderboardEmbed(currentMode, currentScope)],
+        components: getButtons(currentMode, currentScope),
         withResponse: true
       }).then(r => r.resource?.message || interaction.fetchReply());
 
@@ -5099,17 +5121,19 @@ if (commandName === "prefix") {
       });
 
       collector.on("collect", async (i) => {
-        if (i.customId === "lb_levels") currentMode = "levels";
+        if (i.customId === "lb_scope_server") currentScope = "server";
+        if (i.customId === "lb_scope_global") currentScope = "global";
         if (i.customId === "lb_daily") currentMode = "daily";
+        if (i.customId === "lb_levels") currentMode = "levels";
 
         await i.update({
-          embeds: [generateLeaderboardEmbed(currentMode)],
-          components: getButtons(currentMode)
+          embeds: [generateLeaderboardEmbed(currentMode, currentScope)],
+          components: getButtons(currentMode, currentScope)
         }).catch(() => {});
       });
 
       collector.on("end", async () => {
-        const disabledRows = getButtons(currentMode).map(row => {
+        const disabledRows = getButtons(currentMode, currentScope).map(row => {
           row.components.forEach(btn => btn.setDisabled(true));
           return row;
         });
@@ -5118,7 +5142,6 @@ if (commandName === "prefix") {
 
       return;
     }
-  }
    
   /* =========================================================
      VOICE CONTROL PANEL & TICKETS: DROPDOWN MENUS
