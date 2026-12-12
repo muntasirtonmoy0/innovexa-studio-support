@@ -2601,11 +2601,19 @@ client.once("ready", async () => {
    GIVEAWAY REACTION ENTRY TRACKER
 ========================= */
 client.on("messageReactionAdd", async (reaction, user) => {
-  if (user.bot) return;
+  if (!user || user.bot) return;
+  if (!reaction.message?.guildId) return;
+
   if (reaction.partial) {
     try { await reaction.fetch(); } catch { return; }
   }
-  if (reaction.emoji.id !== GW_REACT_ID) return;
+  if (reaction.message?.partial) {
+    try { await reaction.message.fetch(); } catch { return; }
+  }
+
+  const matchedById = reaction.emoji?.id && String(reaction.emoji.id) === String(GW_REACT_ID);
+  const matchedByName = reaction.emoji?.name && GW_REACT_EMOJI.includes(reaction.emoji.name);
+  if (!matchedById && !matchedByName) return;
 
   const gw = activeGiveaways.find(g => g.messageId === reaction.message.id && !g.ended);
   if (!gw) return;
@@ -2619,11 +2627,19 @@ client.on("messageReactionAdd", async (reaction, user) => {
 });
 
 client.on("messageReactionRemove", async (reaction, user) => {
-  if (user.bot) return;
+  if (!user || user.bot) return;
+  if (!reaction.message?.guildId) return;
+
   if (reaction.partial) {
     try { await reaction.fetch(); } catch { return; }
   }
-  if (reaction.emoji.id !== GW_REACT_ID) return;
+  if (reaction.message?.partial) {
+    try { await reaction.message.fetch(); } catch { return; }
+  }
+
+  const matchedById = reaction.emoji?.id && String(reaction.emoji.id) === String(GW_REACT_ID);
+  const matchedByName = reaction.emoji?.name && GW_REACT_EMOJI.includes(reaction.emoji.name);
+  if (!matchedById && !matchedByName) return;
 
   const gw = activeGiveaways.find(g => g.messageId === reaction.message.id && !g.ended);
   if (!gw || !Array.isArray(gw.entries)) return;
