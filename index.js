@@ -833,6 +833,54 @@ function saveLevels() {
   fs.writeFileSync("./levels.json", JSON.stringify(levels, null, 2));
 }
 
+// ===== START BLOCK 1: PASTE RIGHT AFTER saveLevels() CLOSES =====
+let globalLevels = loadJSON("./global_levels.json", {});
+
+function saveGlobalLevels() {
+  fs.writeFileSync("./global_levels.json", JSON.stringify(globalLevels, null, 2));
+}
+
+function getGuildUserLevel(guildId, userId) {
+  if (!guildId || !userId) return { xp: 0, level: 1 };
+
+  // Migrate any legacy global entry into globalLevels if needed
+  if (levels[userId] && typeof levels[userId].level === "number" && !levels[guildId]) {
+    if (!globalLevels[userId]) {
+      globalLevels[userId] = { xp: levels[userId].xp || 0, level: levels[userId].level || 1 };
+      saveGlobalLevels();
+    }
+    delete levels[userId];
+    saveLevels();
+  }
+
+  if (!levels[guildId] || typeof levels[guildId] !== "object") {
+    levels[guildId] = {};
+  }
+
+  if (!levels[guildId][userId]) {
+    levels[guildId][userId] = { xp: 0, level: 1 };
+    saveLevels();
+  }
+
+  levels[guildId][userId].xp = Number.isFinite(levels[guildId][userId].xp) ? levels[guildId][userId].xp : 0;
+  levels[guildId][userId].level = Number.isFinite(levels[guildId][userId].level) ? levels[guildId][userId].level : 1;
+  return levels[guildId][userId];
+}
+
+function getGlobalUserLevel(userId) {
+  if (!userId) return { xp: 0, level: 1 };
+
+  if (!globalLevels[userId] || typeof globalLevels[userId] !== "object") {
+    globalLevels[userId] = { xp: 0, level: 1 };
+    saveGlobalLevels();
+  }
+
+  globalLevels[userId].xp = Number.isFinite(globalLevels[userId].xp) ? globalLevels[userId].xp : 0;
+  globalLevels[userId].level = Number.isFinite(globalLevels[userId].level) ? globalLevels[userId].level : 1;
+  return globalLevels[userId];
+}
+// ===== END BLOCK 1 =====
+         
 function saveMutes() {
   fs.writeFileSync("./mutes.json", JSON.stringify(mutes, null, 2));
 }
@@ -1868,7 +1916,8 @@ const client = new Client({
     Partials.GuildMember,
     Partials.User,
     Partials.Message,
-    Partials.Channel
+    Partials.Channel,
+    Partials.Reaction
   ]
 });
 
@@ -2870,19 +2919,27 @@ client.on("messageCreate", async (message) => {
     }
   }
 
- /* --- 4. AUTOMOD FILTERS (TIER 1, 2, 3 & INVITES) --- */
+/* --- 4. AUTOMOD FILTERS (TIER 1, 2, 3 & INVITES) --- */
   if (!bypass) {
     const TWO_MINUTES_MS = 2 * 60 * 1000;
     const modLogChannel =
       (cfg.channels.audit && message.guild.channels.cache.get(cfg.channels.audit)) ||
       getModuleUpdateChannel(message.guild, "audit");
 
-    async function notifyAbuseAndLog({ actionLabel, reasonText, color }) {
+    async function notifyAbuseAndLog({ actionLabel, defaultEmoji, reasonText, color }) {
+      const channelEmbed = new EmbedBuilder()
+        .setColor(color || 0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.warningAnim} ${defaultEmoji} ${actionLabel}`)
+        .setDescription(
+          `${CUSTOM_EMOJI.arrow13} **User:** ${message.author}\n` +
+          `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}\n\n` +
+          `⏳ *This notice will automatically disappear in **2 minutes**.*`
+        )
+        .setTimestamp();
+
       const channelNotice = await message.channel.send({
-        content:
-          `${CUSTOM_EMOJI.warningAnim} ${message.author} — **${actionLabel}** triggered.\n` +
-          `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}\n` +
-          `${CUSTOM_EMOJI.notification} *This notice will be removed in 2 minutes.*`
+        content: `${message.author}`,
+        embeds: [channelEmbed]
       }).catch(() => null);
 
       if (channelNotice) {
@@ -2893,13 +2950,13 @@ client.on("messageCreate", async (message) => {
 
       if (modLogChannel) {
         const logEmbed = new EmbedBuilder()
-          .setColor(color)
-          .setTitle(`${CUSTOM_EMOJI.chatModeration} AutoMod Action — ${actionLabel}`)
+          .setColor(color || 0x00A8FC)
+          .setTitle(`${CUSTOM_EMOJI.chatModeration} ${defaultEmoji} AutoMod Log — ${actionLabel}`)
           .setDescription(
             `${CUSTOM_EMOJI.arrow13} **User:** ${message.author} (\`${message.author.id}\`)\n` +
             `${CUSTOM_EMOJI.arrow13} **Channel:** ${message.channel} (\`${message.channel.id}\`)\n` +
             `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}\n` +
-            `${CUSTOM_EMOJI.chat} **Original Message:**\n\`\`\`\n${String(message.content || "*No text*").slice(0, 800)}\n\`\`\``
+            `${CUSTOM_EMOJI.chat} **Deleted Message:**\n\`\`\`\n${String(message.content || "*No text*").slice(0, 800)}\n\`\`\``
           )
           .setTimestamp();
 
@@ -2914,7 +2971,8 @@ client.on("messageCreate", async (message) => {
         issueAutoWarning(message.author.id, reason);
       }
       await notifyAbuseAndLog({
-        actionLabel: "Anti-Link Warning",
+        actionLabel: "Anti-Link Action",
+        defaultEmoji: "🔗",
         reasonText: reason,
         color: 0x00A8FC
       });
@@ -2928,6 +2986,7 @@ client.on("messageCreate", async (message) => {
       await message.guild.members.ban(message.author.id, { reason }).catch(() => {});
       await notifyAbuseAndLog({
         actionLabel: "Auto Ban",
+        defaultEmoji: "🔨",
         reasonText: reason,
         color: 0x00A8FC
       });
@@ -2941,6 +3000,7 @@ client.on("messageCreate", async (message) => {
       await member?.timeout(2 * 3600000, reason).catch(() => {});
       await notifyAbuseAndLog({
         actionLabel: "Auto Mute (2h)",
+        defaultEmoji: "🔇",
         reasonText: reason,
         color: 0x00A8FC
       });
@@ -2954,6 +3014,7 @@ client.on("messageCreate", async (message) => {
       issueAutoWarning(message.author.id, reason);
       await notifyAbuseAndLog({
         actionLabel: "Auto Warning",
+        defaultEmoji: "⚠️",
         reasonText: reason,
         color: 0x00A8FC
       });
@@ -2988,47 +3049,67 @@ client.on("messageCreate", async (message) => {
     }
   }
    
-  /* --- 5. PASSIVE CHAT XP & AESTHETIC LEVEL-UP CARD --- */
+  /* --- 5. PASSIVE CHAT XP & AESTHETIC LEVEL-UP CARD (PER-SERVER + GLOBAL) --- */
   const userId = message.author.id;
-  if (!levels[userId]) {
-    levels[userId] = { xp: 0, level: 1 };
+  const serverLvl = getGuildUserLevel(message.guild.id, userId);
+  const globalLvl = getGlobalUserLevel(userId);
+
+  // 1. Per-Server XP & Level-Up
+  serverLvl.xp += 10;
+  const neededServerXP = serverLvl.level * 100;
+  let leveledUpServer = false;
+
+  if (serverLvl.xp >= neededServerXP) {
+    serverLvl.xp -= neededServerXP;
+    serverLvl.level++;
+    leveledUpServer = true;
   }
+  saveLevels();
 
-  levels[userId].xp += 10;
-  const neededXP = levels[userId].level * 100;
+  // 2. Global XP & Level-Up
+  globalLvl.xp += 10;
+  const neededGlobalXP = globalLvl.level * 100;
+  let leveledUpGlobal = false;
 
-  if (levels[userId].xp >= neededXP) {
-    levels[userId].xp -= neededXP;
-    levels[userId].level++;
-    saveLevels();
+  if (globalLvl.xp >= neededGlobalXP) {
+    globalLvl.xp -= neededGlobalXP;
+    globalLvl.level++;
+    leveledUpGlobal = true;
+  }
+  saveGlobalLevels();
 
-    if (isModuleEnabled(message.guild.id, "level_auto_msg")) {
-      const levelChannel = (cfg.channels.level && client.channels.cache.get(cfg.channels.level)) || message.channel;
-      if (levelChannel) {
-        const levelUpEmbed = new EmbedBuilder()
-          .setColor(0x00A8FC)
-          .setTitle("🎉 LEVEL UP!")
-          .setDescription(
-            "🌸 **A NEW DECREE** 🌸\n\n" +
-            "**CONGRATULATIONS** 🧑‍🌾\n" +
-            `**${message.member?.displayName || message.author.username}!** YOU REACHED **LEVEL ${levels[userId].level}** 💧\n\n` +
-            "🕊️ **KEEP STRIVING 〜**\n" +
-            "**GREATNESS AWAITS**\n" +
-            "**AT THE NEXT STEP OF 〜**\n" +
-            "**YOUR PATH 〜 <3.** 🕊️"
-          )
-          .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }));
+  if (leveledUpServer && isModuleEnabled(message.guild.id, "level_auto_msg")) {
+    const levelChannel = (cfg.channels.level && client.channels.cache.get(cfg.channels.level)) || message.channel;
+    if (levelChannel) {
+      const levelUpEmbed = new EmbedBuilder()
+        .setColor(0x00A8FC)
+        .setTitle("🎉 LEVEL UP!")
+        .setDescription(
+          "🌸 **A NEW DECREE** 🌸\n\n" +
+          "**CONGRATULATIONS** 🧑‍🌾\n" +
+          `**${message.member?.displayName || message.author.username}!** YOU REACHED **LEVEL ${serverLvl.level}** IN **${message.guild.name}** 💧\n` +
+          `${CUSTOM_EMOJI.rank} **Global Level:** **${globalLvl.level}** (*${globalLvl.xp}/${neededGlobalXP} XP*)\n\n` +
+          "🕊️ **KEEP STRIVING 〜**\n" +
+          "**GREATNESS AWAITS**\n" +
+          "**AT THE NEXT STEP OF 〜**\n" +
+          "**YOUR PATH 〜 <3.** 🕊️"
+        )
+        .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }));
 
-        await levelChannel.send({
-          content: `${message.author}`,
-          embeds: [levelUpEmbed]
-        }).catch(() => {});
-      }
+      await levelChannel.send({
+        content: `${message.author}`,
+        embeds: [levelUpEmbed]
+      }).catch(() => {});
     }
-  } else {
-    saveLevels();
+  } else if (leveledUpGlobal && isModuleEnabled(message.guild.id, "level_auto_msg")) {
+    const levelChannel = (cfg.channels.level && client.channels.cache.get(cfg.channels.level)) || message.channel;
+    if (levelChannel) {
+      await levelChannel.send(
+        `${CUSTOM_EMOJI.congratsAnim} ${message.author} reached **Global Level ${globalLvl.level}**!`
+      ).catch(() => {});
+    }
   }
-  });
+});
 
 /* =========================
    SLASH COMMANDS & INTERACTIONS
