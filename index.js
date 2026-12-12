@@ -1910,7 +1910,8 @@ const client = new Client({
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildInvites,
     GatewayIntentBits.GuildVoiceStates,
-    GatewayIntentBits.GuildModeration
+    GatewayIntentBits.GuildModeration,
+    GatewayIntentBits.GuildMessageReactions
   ],
   partials: [
     Partials.GuildMember,
@@ -2611,9 +2612,9 @@ client.on("messageReactionAdd", async (reaction, user) => {
     try { await reaction.message.fetch(); } catch { return; }
   }
 
-  const matchedById = reaction.emoji?.id && String(reaction.emoji.id) === String(GW_REACT_ID);
-  const matchedByName = reaction.emoji?.name && GW_REACT_EMOJI.includes(reaction.emoji.name);
-  if (!matchedById && !matchedByName) return;
+  const emojiId = reaction.emoji?.id ? String(reaction.emoji.id) : null;
+  const emojiName = reaction.emoji?.name ? String(reaction.emoji.name) : null;
+  if (emojiId !== String(GW_REACT_ID) && emojiName !== "Glveaway_react") return;
 
   const gw = activeGiveaways.find(g => g.messageId === reaction.message.id && !g.ended);
   if (!gw) return;
@@ -2637,9 +2638,9 @@ client.on("messageReactionRemove", async (reaction, user) => {
     try { await reaction.message.fetch(); } catch { return; }
   }
 
-  const matchedById = reaction.emoji?.id && String(reaction.emoji.id) === String(GW_REACT_ID);
-  const matchedByName = reaction.emoji?.name && GW_REACT_EMOJI.includes(reaction.emoji.name);
-  if (!matchedById && !matchedByName) return;
+  const emojiId = reaction.emoji?.id ? String(reaction.emoji.id) : null;
+  const emojiName = reaction.emoji?.name ? String(reaction.emoji.name) : null;
+  if (emojiId !== String(GW_REACT_ID) && emojiName !== "Glveaway_react") return;
 
   const gw = activeGiveaways.find(g => g.messageId === reaction.message.id && !g.ended);
   if (!gw || !Array.isArray(gw.entries)) return;
