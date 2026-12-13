@@ -1181,7 +1181,7 @@ const WEAPON_CATALOG = [
 ];
 
 // ===== START BLOCK 1: VEXA/VEXAS, 10s COOLDOWN, ZOO POINTS/SELL, STASH & GIVE =====
-const BOT_FOUNDER_IDS = new Set(["1504160922376081480"]); // Add your bot founder Discord ID(s) here
+const BOT_FOUNDER_IDS = new Set(["1354755206528630894"]); // Add your bot founder Discord ID(s) here
 const ECO_COOLDOWN_MS = 10 * 1000;
 const ecoCooldowns = new Map();
 
@@ -3711,8 +3711,26 @@ if (commandName === "prefix") {
     }
 
     if (commandName === "zoo") {
+      const cd = checkEcoCooldown(interaction.user.id, "zoo");
+      if (cd) return interaction.reply({ content: cd, ephemeral: true });
       const target = interaction.options.getUser("user") || interaction.user;
-      return interaction.reply({ embeds: [buildZooEmbed(target)] });
+      return interaction.reply({ embeds: [buildCategoryZooEmbed(target)] });
+    }
+
+    if (commandName === "stash") {
+      const cd = checkEcoCooldown(interaction.user.id, "stash");
+      if (cd) return interaction.reply({ content: cd, ephemeral: true });
+      const targetUser = interaction.options.getUser("user") || interaction.user;
+      return interaction.reply({ embeds: [buildStashEmbed(targetUser, interaction.guildId)] });
+    }
+
+    if (commandName === "cgive") {
+      const cd = checkEcoCooldown(interaction.user.id, "give");
+      if (cd) return interaction.reply({ content: cd, ephemeral: true });
+      const recipient = interaction.options.getUser("user");
+      const amount = interaction.options.getInteger("amount");
+      const res = executeGiveCurrency(interaction.user, recipient, amount);
+      return interaction.reply({ content: res.text, ephemeral: !res.ok });
     }
 
     if (commandName === "team") {
