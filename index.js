@@ -2756,6 +2756,21 @@ new SlashCommandBuilder()
     .setDescription("Give VEXA/VEXAS (Founder grants free; others transfer from own balance)")
     .addUserOption(o => o.setName("user").setDescription("Recipient user").setRequired(true))
     .addIntegerOption(o => o.setName("amount").setDescription("Amount of VEXA/VEXAS").setMinValue(1).setRequired(true)),
+
+   new SlashCommandBuilder()
+    .setName("sell")
+    .setDescription("Sell your entire zoo or a specific dinosaur for VEXAS")
+    .addStringOption(o =>
+      o.setName("target")
+        .setDescription("Type 'all' to sell entire zoo, or enter a dinosaur name")
+        .setRequired(true)
+    )
+    .addIntegerOption(o =>
+      o.setName("amount")
+        .setDescription("Quantity to sell when selling a specific dinosaur (optional, default 1)")
+        .setMinValue(1)
+        .setRequired(false)
+    ),
    
   new SlashCommandBuilder()
     .setName("leaderboard")
@@ -2966,6 +2981,20 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
       return message.reply({ embeds: [buildStashEmbed(target, message.guild.id)] });
     }
 
+    if (cmd === "sell") {
+      const firstArg = args[0] || "";
+      if (firstArg.toLowerCase() === "all" || firstArg.toLowerCase() === "zoo") {
+        const res = sellZooOrDino(message.author.id, "all");
+        return message.reply({ content: res.text });
+      }
+      const qtyCandidate = args[args.length - 1];
+      const hasTrailingQty = /^\d+$/.test(qtyCandidate || "") && args.length >= 2;
+      const dinoName = hasTrailingQty ? args.slice(0, -1).join(" ") : args.join(" ");
+      const qty = hasTrailingQty ? qtyCandidate : "1";
+      const res = sellZooOrDino(message.author.id, dinoName, qty);
+      return message.reply({ content: res.text });
+    }
+     
     if (cmd === "sell") {
       const firstArg = args[0] || "";
       if (firstArg.toLowerCase() === "all" || firstArg.toLowerCase() === "zoo") {
@@ -3733,6 +3762,23 @@ if (commandName === "prefix") {
       return interaction.reply({ content: res.text, ephemeral: !res.ok });
     }
 
+    if (commandName === "sell") {
+      const cd = checkEcoCooldown(interaction.user.id, "sell");
+      if (cd) return interaction.reply({ content: cd, ephemeral: true });
+
+      const rawTarget = interaction.options.getString("target").trim();
+      const amountOpt = interaction.options.getInteger("amount");
+
+      if (rawTarget.toLowerCase() === "all" || rawTarget.toLowerCase() === "zoo") {
+        const res = sellZooOrDino(interaction.user.id, "all");
+        return interaction.reply({ content: res.text, ephemeral: !res.ok });
+      }
+
+      const qty = amountOpt ? String(amountOpt) : "1";
+      const res = sellZooOrDino(interaction.user.id, rawTarget, qty);
+      return interaction.reply({ content: res.text, ephemeral: !res.ok });
+    }
+     
     if (commandName === "team") {
       const u = getEconomyUser(interaction.user.id);
       const rawInputs = [
