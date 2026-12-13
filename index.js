@@ -1180,6 +1180,240 @@ const WEAPON_CATALOG = [
   { id: "starfall_glaive", name: "Starfall Glaive", emoji: "⚔️", atk: 38, hp: 35, heal: 15 }
 ];
 
+// ===== START BLOCK 1: VEXA/VEXAS, 10s COOLDOWN, ZOO POINTS/SELL, STASH & GIVE =====
+const BOT_FOUNDER_IDS = new Set(["1504160922376081480"]); // Add your bot founder Discord ID(s) here
+const ECO_COOLDOWN_MS = 10 * 1000;
+const ecoCooldowns = new Map();
+
+const DINO_TIER_STATS = {
+  common:    { points: 10,  unitPrice: 2 },
+  uncommon:  { points: 25,  unitPrice: 5 },
+  rare:      { points: 60,  unitPrice: 10 },
+  epic:      { points: 140, unitPrice: 18 },
+  legendary: { points: 320, unitPrice: 28 },
+  mythic:    { points: 750, unitPrice: 40 }
+};
+
+function formatVexa(amount) {
+  const n = Math.max(0, Math.floor(Number(amount) || 0));
+  return `${n.toLocaleString()} ${n === 1 ? "VEXA" : "VEXAS"}`;
+}
+
+function getDinoUnitValue(tierKey) {
+  return Math.min(40, Math.max(1, DINO_TIER_STATS[tierKey]?.unitPrice ?? 2));
+}
+
+function getDinoPoints(tierKey) {
+  return DINO_TIER_STATS[tierKey]?.points ?? 10;
+}
+
+function checkEcoCooldown(userId, commandLabel = "economy") {
+  const now = Date.now();
+  const key = `${userId}:${commandLabel}`;
+  const expiresAt = ecoCooldowns.get(key) || 0;
+  if (now < expiresAt) {
+    const secs = Math.max(1, Math.ceil((expiresAt - now) / 1000));
+    return `⏳ Slow down! Wait **${secs}s** before using **${commandLabel}** again.`;
+  }
+  ecoCooldowns.set(key, now + ECO_COOLDOWN_MS);
+  return null;
+}
+
+function computeZooSummary(u) {
+  let totalDinos = 0;
+  let zooPoints = 0;
+  let zooNetworth = 0;
+
+  const grouped = {};
+  for (const [tierKey, tData] of Object.entries(DINO_TIERS)) {
+    const unitVal = getDinoUnitValue(tierKey);
+    const ptsPer = getDinoPoints(tierKey);
+    const items = [];
+
+    for (const d of tData.dinos) {
+      const count = u.dinos[d.id] || 0;
+      if (count > 0) {
+        totalDinos += count;
+        zooPoints += count * ptsPer;
+        zooNetworth += count * unitVal;
+        items.push({ ...d, count, unitVal, totalVal: count * unitVal });
+      }
+    }
+    grouped[tierKey] = { label: tData.label, unitVal, items };
+  }
+
+  return { totalDinos, zooPoints, zooNetworth, grouped };
+}
+
+function buildCategoryZooEmbed(targetUser) {
+  const u = getEconomyUser(targetUser.id);
+  const { totalDinos, zooPoints, zooNetworth, grouped } = computeZooSummary(u);
+
+  const categoryBlocks = Object.entries(grouped).map(([, g]) => {
+    const heading = `**${g.label} Dinos** (*${formatVexa(g.unitVal)} each*)`;
+    if (!g.items.length) return `${heading}\n*None in this category*`;
+    const line = g.items
+      .map(d => `${d.emoji} **${d.name}** ×${d.count} *(${formatVexa(d.totalVal)})*`)
+      .join(" • ");
+    return `${heading}\n${line}`;
+  });
+
+  return new EmbedBuilder()
+    .setColor(0x00A8FC)
+    .setTitle(`${CUSTOM_EMOJI.cyanAnim} ${targetUser.username}'s Zoo`)
+    .setThumbnail(targetUser.displayAvatarURL({ dynamic: true }))
+    .setDescription(
+      `**Total Dinosaurs:** ${totalDinos.toLocaleString()}\n` +
+      `**Zoo Points:** ${zooPoints.toLocaleString()}\n` +
+      `**Zoo Networth:** ${formatVexa(zooNetworth)}\n\n` +
+      categoryBlocks.join("\n\n")
+    )
+    .setFooter({ text: "Sell all with sell all or sell <dino> [amount]" })
+    .setTimestamp();
+}
+
+function sellZooOrDino(userId, targetArg, qtyArg) {
+  const u = getEconomyUser(userId);
+  const cleanTarget = String(targetArg || "").trim().toLowerCase();
+
+  if (!cleanTarget) {
+    return { ok: false, text: `${CUSTOM_EMOJI.crossAnim} Specify \`all\` or a dinosaur name (e.g., \`sell all\` or \`sell velociraptor 2\`).` };
+  }
+
+  if (cleanTarget === "all" || cleanTarget === "zoo") {
+    let soldCount = 0;
+    let earned = 0;
+    for (const [tierKey, tData] of Object.entries(DINO_TIERS)) {
+      const unitVal = getDinoUnitValue(tierKey);
+      for (const d of tData.dinos) {
+        const count = u.dinos[d.id] || 0;
+        if (count > 0) {
+          soldCount += count;
+          earned += count * unitVal;
+          u.dinos[d.id] = 0;
+        }
+      }
+    }
+    if (soldCount <= 0) {
+      return { ok: false, text: `${CUSTOM_EMOJI.crossAnim} Your zoo has no dinosaurs to sell.` };
+    }
+    u.warriors = [];
+    u.balance += earned;
+    saveEconomy();
+    return {
+      ok: true,
+      text: `${CUSTOM_EMOJI.checkAnim} Sold **${soldCount.toLocaleString()}** dinosaur(s) for **${formatVexa(earned)}**! New balance: **${formatVexa(u.balance)}**.`
+    };
+  }
+
+  const dino = findDinoByIdOrName(cleanTarget);
+  if (!dino) {
+    return { ok: false, text: `${CUSTOM_EMOJI.crossAnim} Unknown dinosaur \`${targetArg}\`.` };
+  }
+
+  const owned = u.dinos[dino.id] || 0;
+  if (owned <= 0) {
+    return { ok: false, text: `${CUSTOM_EMOJI.crossAnim} You don't own any **${dino.name}**.` };
+  }
+
+  const parsedQty = qtyArg ? parseInt(qtyArg, 10) : 1;
+  const sellQty = Number.isFinite(parsedQty) && parsedQty > 0 ? Math.min(owned, parsedQty) : 1;
+  const unitVal = getDinoUnitValue(dino.tierKey);
+  const payout = sellQty * unitVal;
+
+  u.dinos[dino.id] = owned - sellQty;
+  if (u.dinos[dino.id] <= 0) {
+    u.warriors = u.warriors.filter(id => id !== dino.id);
+  }
+  u.balance += payout;
+  saveEconomy();
+
+  return {
+    ok: true,
+    text: `${CUSTOM_EMOJI.checkAnim} Sold ${dino.emoji} **${dino.name}** ×${sellQty} for **${formatVexa(payout)}**! New balance: **${formatVexa(u.balance)}**.`
+  };
+}
+
+function buildStashEmbed(targetUser, guildId) {
+  const u = getEconomyUser(targetUser.id);
+  const globalLvl = getGlobalUserLevel(targetUser.id);
+  const serverLvl = guildId ? getGuildUserLevel(guildId, targetUser.id) : { level: 1, xp: 0 };
+
+  const dinoCountsLine = Object.values(DINO_TIERS)
+    .flatMap(t => t.dinos)
+    .map(d => ({ ...d, count: u.dinos[d.id] || 0 }))
+    .filter(d => d.count > 0)
+    .map(d => `${d.emoji} ×${d.count}`)
+    .join(" • ") || "*None*";
+
+  const weaponsLine = u.weapons.length
+    ? u.weapons
+        .map(wId => WEAPON_CATALOG.find(w => w.id === wId))
+        .filter(Boolean)
+        .map(w => `${w.emoji} **${w.name}**${u.equippedWeaponId === w.id ? " *(Equipped)*" : ""}`)
+        .join(" • ")
+    : "*None*";
+
+  return new EmbedBuilder()
+    .setColor(0x00A8FC)
+    .setTitle(`${CUSTOM_EMOJI.noteAnim} ${targetUser.username}'s Stash`)
+    .setThumbnail(targetUser.displayAvatarURL({ dynamic: true }))
+    .setDescription(
+      `${CUSTOM_EMOJI.moneyAnim} **Cash:** ${formatVexa(u.balance)}\n` +
+      `${CUSTOM_EMOJI.rank} **Level:** Server **Lv.${serverLvl.level}** • Global **Lv.${globalLvl.level}**\n` +
+      `${CUSTOM_EMOJI.boostAnim} **Gems:** ${u.gems.toLocaleString()}\n` +
+      `${CUSTOM_EMOJI.giveaway} **Lootboxes Available:** ${u.lootboxes.toLocaleString()}\n` +
+      `${CUSTOM_EMOJI.shop} **Weapon Crates Available:** ${u.weaponCrates.toLocaleString()}\n\n` +
+      `**Weapons Collection:**\n${weaponsLine}\n\n` +
+      `**Dinosaurs:**\n${dinoCountsLine}`
+    )
+    .setTimestamp();
+}
+
+function executeGiveCurrency(actorUser, recipientUser, amount) {
+  const amt = Math.floor(Number(amount) || 0);
+  if (!recipientUser || recipientUser.bot) {
+    return { ok: false, text: `${CUSTOM_EMOJI.crossAnim} Mention a valid non-bot user.` };
+  }
+  if (!Number.isFinite(amt) || amt <= 0) {
+    return { ok: false, text: `${CUSTOM_EMOJI.crossAnim} Enter a positive amount greater than 0.` };
+  }
+
+  const isFounder = BOT_FOUNDER_IDS.has(actorUser.id);
+  const recipientEcon = getEconomyUser(recipientUser.id);
+
+  if (isFounder) {
+    recipientEcon.balance += amt;
+    saveEconomy();
+    return {
+      ok: true,
+      text: `${CUSTOM_EMOJI.checkAnim} Granted **${formatVexa(amt)}** to ${recipientUser} (Founder Grant). Their balance: **${formatVexa(recipientEcon.balance)}**.`
+    };
+  }
+
+  if (recipientUser.id === actorUser.id) {
+    return { ok: false, text: `${CUSTOM_EMOJI.crossAnim} You cannot send ${formatVexa(1)} to yourself.` };
+  }
+
+  const senderEcon = getEconomyUser(actorUser.id);
+  if (senderEcon.balance < amt) {
+    return {
+      ok: false,
+      text: `${CUSTOM_EMOJI.crossAnim} Insufficient balance! You have **${formatVexa(senderEcon.balance)}**, needed **${formatVexa(amt)}**.`
+    };
+  }
+
+  senderEcon.balance -= amt;
+  recipientEcon.balance += amt;
+  saveEconomy();
+
+  return {
+    ok: true,
+    text: `${CUSTOM_EMOJI.checkAnim} ${actorUser} sent **${formatVexa(amt)}** to ${recipientUser}! Your balance: **${formatVexa(senderEcon.balance)}**.`
+  };
+}
+// ===== END BLOCK 1 =====
+
 let economyDB = loadJSON("./economy.json", {});
 let auctionsDB = loadJSON("./auctions.json", []);
 let ecoServerConfigs = loadJSON("./server_configs.json", {});
@@ -2511,6 +2745,17 @@ new SlashCommandBuilder()
             .setRequired(false)
         )
     ),
+
+  new SlashCommandBuilder()
+    .setName("stash")
+    .setDescription("View your stash: cash, levels, gems, crates, weapons, and dino counts")
+    .addUserOption(o => o.setName("user").setDescription("User to view (optional)").setRequired(false)),
+
+  new SlashCommandBuilder()
+    .setName("cgive")
+    .setDescription("Give VEXA/VEXAS (Founder grants free; others transfer from own balance)")
+    .addUserOption(o => o.setName("user").setDescription("Recipient user").setRequired(true))
+    .addIntegerOption(o => o.setName("amount").setDescription("Amount of VEXA/VEXAS").setMinValue(1).setRequired(true)),
    
   new SlashCommandBuilder()
     .setName("leaderboard")
@@ -2704,15 +2949,47 @@ client.on("messageCreate", async (message) => {
     const parts = restText.split(/\s+/).filter(Boolean);
     const cmd = (parts[0] || "").toLowerCase();
     const args = parts.slice(1);
-
-    if (cmd === "hunt" || cmd === "h") {
-      const res = performHunt(message.author.id);
-      return message.reply(res.ok ? { embeds: res.embeds } : { content: res.text });
+     
+const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "q", "open", "battle", "b", "coinflip", "cf", "spin", "slots", "s", "mines", "m", "rps", "chess", "uno", "typingrace", "tr", "equip", "team", "warriors", "sell", "stash", "give"]);
+    if (ecoPrefixCmds.has(cmd)) {
+      const cd = checkEcoCooldown(message.author.id, cmd);
+      if (cd) return message.reply({ content: cd });
     }
 
     if (cmd === "zoo" || cmd === "z") {
       const target = message.mentions.users.first() || message.author;
-      return message.reply({ embeds: [buildZooEmbed(target)] });
+      return message.reply({ embeds: [buildCategoryZooEmbed(target)] });
+    }
+
+    if (cmd === "stash") {
+      const target = message.mentions.users.first() || message.author;
+      return message.reply({ embeds: [buildStashEmbed(target, message.guild.id)] });
+    }
+
+    if (cmd === "sell") {
+      const firstArg = args[0] || "";
+      if (firstArg.toLowerCase() === "all" || firstArg.toLowerCase() === "zoo") {
+        const res = sellZooOrDino(message.author.id, "all");
+        return message.reply({ content: res.text });
+      }
+      const qtyCandidate = args[args.length - 1];
+      const hasTrailingQty = /^\d+$/.test(qtyCandidate || "") && args.length >= 2;
+      const dinoName = hasTrailingQty ? args.slice(0, -1).join(" ") : args.join(" ");
+      const qty = hasTrailingQty ? qtyCandidate : "1";
+      const res = sellZooOrDino(message.author.id, dinoName, qty);
+      return message.reply({ content: res.text });
+    }
+
+    if (cmd === "give") {
+      const recipient = message.mentions.users.first();
+      const amtArg = args.find(a => /^\d+$/.test(a));
+      const res = executeGiveCurrency(message.author, recipient, amtArg ? parseInt(amtArg, 10) : 0);
+      return message.reply({ content: res.text });
+    }
+     
+    if (cmd === "hunt" || cmd === "h") {
+      const res = performHunt(message.author.id);
+      return message.reply(res.ok ? { embeds: res.embeds } : { content: res.text });
     }
 
     if (cmd === "daily" || cmd === "d") {
@@ -3104,7 +3381,7 @@ client.on("messageCreate", async (message) => {
     }
   }
    
-  /* --- 5. PASSIVE CHAT XP & AESTHETIC LEVEL-UP CARD (PER-SERVER + GLOBAL) --- */
+/* --- 5. PASSIVE CHAT XP & AESTHETIC LEVEL-UP CARD (PER-SERVER + GLOBAL) --- */
   const userId = message.author.id;
   const serverLvl = getGuildUserLevel(message.guild.id, userId);
   const globalLvl = getGlobalUserLevel(userId);
@@ -3121,15 +3398,20 @@ client.on("messageCreate", async (message) => {
   }
   saveLevels();
 
-  // 2. Global XP & Level-Up
+  // 2. Global XP, Level-Up & Gift Reward (Starting at 10,000 VEXAS)
   globalLvl.xp += 10;
   const neededGlobalXP = globalLvl.level * 100;
   let leveledUpGlobal = false;
+  let globalRewardAmount = 0;
 
   if (globalLvl.xp >= neededGlobalXP) {
     globalLvl.xp -= neededGlobalXP;
     globalLvl.level++;
     leveledUpGlobal = true;
+    globalRewardAmount = 10000 + Math.max(0, globalLvl.level - 2) * 5000;
+    const econ = getEconomyUser(userId);
+    econ.balance += globalRewardAmount;
+    saveEconomy();
   }
   saveGlobalLevels();
 
@@ -3156,12 +3438,19 @@ client.on("messageCreate", async (message) => {
         embeds: [levelUpEmbed]
       }).catch(() => {});
     }
-  } else if (leveledUpGlobal && isModuleEnabled(message.guild.id, "level_auto_msg")) {
+  }
+
+  if (leveledUpGlobal && isModuleEnabled(message.guild.id, "level_auto_msg")) {
     const levelChannel = (cfg.channels.level && client.channels.cache.get(cfg.channels.level)) || message.channel;
     if (levelChannel) {
-      await levelChannel.send(
-        `${CUSTOM_EMOJI.congratsAnim} ${message.author} reached **Global Level ${globalLvl.level}**!`
-      ).catch(() => {});
+      const globalEmbed = new EmbedBuilder()
+        .setColor(0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.congratsAnim} Global Level Up`)
+        .setDescription(
+          `${message.author} reached **Global Level ${globalLvl.level}** and received a gift of **${formatVexa(globalRewardAmount)}**!`
+        );
+
+      await levelChannel.send({ embeds: [globalEmbed] }).catch(() => {});
     }
   }
 });
@@ -3628,7 +3917,7 @@ if (commandName === "prefix") {
         });
       }
 
-      if (sub === "linkrole") {
+if (sub === "linkrole") {
         const tier = interaction.options.getString("tier");
         const discordRole = interaction.options.getRole("role");
         const meta = STAFF_ROLES_META[tier];
@@ -3638,29 +3927,42 @@ if (commandName === "prefix") {
 
         return interaction.reply({
           content: discordRole
-            ? `🔗 Linked Discord role ${discordRole} to **${meta.label}**.`
-            : `🔓 Unlinked Discord role for **${meta.label}**.`,
+            ? `${CUSTOM_EMOJI.checkAnim} Linked Discord role ${discordRole} to **${meta.label}**.`
+            : `${CUSTOM_EMOJI.pinUnlock} Unlinked Discord role for **${meta.label}**.`,
           ephemeral: true
         });
       }
 
+      if (sub === "unlinkrole") {
+        const tier = interaction.options.getString("tier");
+        const meta = STAFF_ROLES_META[tier];
+
+        staffCfg.roleLinks[tier] = null;
+        saveServerConfigs();
+
+        return interaction.reply({
+          content: `${CUSTOM_EMOJI.pinUnlock} Unlinked Discord role for **${meta.label}**.`,
+          ephemeral: true
+        });
+      }
+       
       if (sub === "list") {
         const entries = Object.entries(staffCfg.users);
         const userLines = entries.length
           ? entries.map(([uid, rKeys]) => {
               const labels = rKeys.map(k => STAFF_ROLES_META[k]?.label || k).join(", ");
-              return `• <@${uid}> — **${labels}**`;
+              return `${CUSTOM_EMOJI.arrow13} <@${uid}> — **${labels}**`;
             }).join("\n")
           : "*No individual staff assignments set yet.*";
 
         const linkLines = Object.entries(STAFF_ROLES_META).map(([k, meta]) => {
           const rid = staffCfg.roleLinks[k];
-          return `• **${meta.label}:** ${rid ? `<@&${rid}>` : "*Not linked*"}`;
+          return `${CUSTOM_EMOJI.arrow13} **${meta.label}:** ${rid ? `<@&${rid}>` : "*Not linked*"}`;
         }).join("\n");
 
         const embed = new EmbedBuilder()
           .setColor(0x8600FF)
-          .setTitle(`🛡️ ${interaction.guild.name} • Staff Hierarchy`)
+          .setTitle(`${CUSTOM_EMOJI.chatModeration} ${interaction.guild.name} • Staff Hierarchy`)
           .addFields(
             { name: "Assigned Staff Members", value: userLines, inline: false },
             { name: "Linked Discord Roles", value: linkLines, inline: false }
@@ -3670,12 +3972,13 @@ if (commandName === "prefix") {
         return interaction.reply({ embeds: [embed], ephemeral: true });
       }
     }
-
+     
     /* --- ELEVATE TICKET TO OWNER OR CEO --- */
+   /* --- ELEVATE TICKET TO OWNER OR CEO (PRIVATE) --- */
     if (commandName === "elevate") {
       if (!isTicketChannel(interaction.channel)) {
         return interaction.reply({
-          content: "❌ This command can only be used inside a ticket channel.",
+          content: `${CUSTOM_EMOJI.crossAnim} This command can only be used inside a ticket channel.`,
           flags: MessageFlags.Ephemeral
         });
       }
@@ -3687,46 +3990,17 @@ if (commandName === "prefix") {
       if (!ownerCheck && !isClaimer) {
         return interaction.reply({
           content: info.claimedById
-            ? `❌ Only the staff member who claimed this ticket (<@${info.claimedById}>) or the **Server Owner** can elevate it.`
-            : "❌ Claim this ticket first before elevating it.",
+            ? `${CUSTOM_EMOJI.pinLock} Only the staff member who claimed this ticket (<@${info.claimedById}>) or the **Server Owner** can elevate it.`
+            : `${CUSTOM_EMOJI.warningAnim} Claim this ticket first before elevating it.`,
           flags: MessageFlags.Ephemeral
         });
       }
 
       const target = interaction.options.getString("target");
       const reason = interaction.options.getString("reason") || "Payment / cash matter or further assistance required";
-
-      const ceoInfo = getServerCeoTargets(interaction.guild);
-      const mentions = [];
-
-      if (target === "owner") {
-        mentions.push(`<@${interaction.guild.ownerId}>`);
-      } else if (target === "ceo") {
-        for (const uid of ceoInfo.userIds) mentions.push(`<@${uid}>`);
-        for (const rid of ceoInfo.roleIds) mentions.push(`<@&${rid}>`);
-        if (mentions.length === 0) mentions.push(`<@${interaction.guild.ownerId}>`);
-      }
-
-      if (target === "ceo") {
-        for (const uid of ceoInfo.userIds) {
-          await interaction.channel.permissionOverwrites.edit(uid, {
-            ViewChannel: true,
-            SendMessages: true,
-            ReadMessageHistory: true,
-            AttachFiles: true
-          }).catch(() => {});
-        }
-        for (const rid of ceoInfo.roleIds) {
-          await interaction.channel.permissionOverwrites.edit(rid, {
-            ViewChannel: true,
-            SendMessages: true,
-            ReadMessageHistory: true,
-            AttachFiles: true
-          }).catch(() => {});
-        }
-      }
-
+      const targetLabel = target === "owner" ? "Server Owner" : "CEO / Chief";
       const newStatus = target === "owner" ? "Escalated to Owner" : "Escalated to CEO";
+
       await interaction.channel.setTopic(
         buildTicketTopic({
           openerId: info.openerId,
@@ -3735,27 +4009,25 @@ if (commandName === "prefix") {
         })
       ).catch(() => {});
 
-      const elevateEmbed = new EmbedBuilder()
+      const privateEmbed = new EmbedBuilder()
         .setColor(0xF59E0B)
-        .setTitle(`📣 Ticket Elevated to ${target === "owner" ? "Server Owner" : "CEO / Chief"}`)
+        .setTitle(`${CUSTOM_EMOJI.pinLock} Private Ticket Escalation — ${targetLabel}`)
         .setDescription(
-          `**Elevated By:** ${interaction.user}\n` +
-          `**Escalated To:** ${mentions.join(", ")}\n` +
-          `**Reason:** ${reason}`
+          `${CUSTOM_EMOJI.arrow13} **Ticket:** ${interaction.channel} (\`${interaction.channel.name}\`)\n` +
+          `${CUSTOM_EMOJI.arrow13} **Escalated By:** ${interaction.user}\n` +
+          `${CUSTOM_EMOJI.arrow13} **Target Tier:** **${targetLabel}**\n` +
+          `${CUSTOM_EMOJI.arrow13} **Reason:** ${reason}`
         )
         .setTimestamp();
 
-      await interaction.channel.send({
-        content: `🔔 Attention ${mentions.join(" ")} — this ticket has been escalated!`,
-        embeds: [elevateEmbed]
-      });
+      await interaction.user.send({ embeds: [privateEmbed] }).catch(() => {});
 
       return interaction.reply({
-        content: `✅ Ticket elevated to **${target === "owner" ? "Owner" : "CEO"}**.`,
+        content: `${CUSTOM_EMOJI.checkAnim} Ticket escalated privately to **${targetLabel}** (sent to your DMs).`,
         flags: MessageFlags.Ephemeral
       });
     }
-
+     
     /* --- SETCHANNEL (ADMIN ONLY) --- */
     if (commandName === "setchannel") {
       if (!isGuildAdmin(member)) return noPerm();
@@ -6239,10 +6511,16 @@ client.on("guildMemberAdd", async (member) => {
         if (isModuleEnabled(member.guild.id, "invite_msg_log")) {
           const logChannel = getModuleUpdateChannel(member.guild, "invite");
           if (logChannel) {
-            const inviterUser = client.users.cache.get(inviterId) || `<@${inviterId}>`;
-            logChannel.send(
-              `👤 ${inviterUser} invited **${member.user.tag}** (${member}) to the server and now has **${data.current}** invite(s)! ${isFake ? "⚠️ *(Suspected Fake Account)*" : ""}`
-            ).catch(console.error);
+            const joinEmbed = new EmbedBuilder()
+              .setColor(0x00A8FC)
+              .setTitle(`${CUSTOM_EMOJI.checkAnim} Member Joined via Invite`)
+              .setDescription(
+                `${CUSTOM_EMOJI.arrow13} **Invited By:** <@${inviterId}> (**${data.current}** active invite(s))\n` +
+                `${CUSTOM_EMOJI.arrow13} **Member:** ${member} (\`${member.user.tag}\`)\n` +
+                `${CUSTOM_EMOJI.arrow13} **Status:** ${isFake ? "⚠️ Suspected Fake Account (<7d)" : "✨ Verified Invite"}`
+              )
+              .setTimestamp();
+            await logChannel.send({ embeds: [joinEmbed] }).catch(console.error);
           }
         }
 
@@ -6320,9 +6598,16 @@ client.on("guildMemberRemove", async (member) => {
           const logChannel = getModuleUpdateChannel(member.guild, "invite");
           if (logChannel) {
             const username = member.user?.tag || member.displayName || "An unknown user";
-            logChannel.send(
-              `❌ **${username}** left the server. They were invited by <@${inviterId}>, whose remaining invite count is now **${data.current}**.`
-            ).catch(console.error);
+            const leaveEmbed = new EmbedBuilder()
+              .setColor(0x00A8FC)
+              .setTitle(`${CUSTOM_EMOJI.crossAnim} Member Left`)
+              .setDescription(
+                `${CUSTOM_EMOJI.arrow13} **Member:** **${username}**\n` +
+                `${CUSTOM_EMOJI.arrow13} **Invited By:** <@${inviterId}>\n` +
+                `${CUSTOM_EMOJI.arrow13} **Remaining Invites:** **${data.current}**`
+              )
+              .setTimestamp();
+            await logChannel.send({ embeds: [leaveEmbed] }).catch(console.error);
           }
         }
 
