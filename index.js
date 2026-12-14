@@ -5928,7 +5928,8 @@ if (interaction.customId === "prefix_select_menu") {
         flags: MessageFlags.Ephemeral
       });
     }
-     
+  }
+   
   /* =========================================================
      VOICE CONTROL PANEL: MODAL SUBMISSIONS
   ========================================================= */
