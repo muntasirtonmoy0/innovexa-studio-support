@@ -2231,6 +2231,24 @@ const commands = [
         )
     )
     .addSubcommand(sub =>
+      sub.setName("unlinkrole")
+        .setDescription("Unlink a Discord @Role from a staff hierarchy tier")
+        .addStringOption(o =>
+          o.setName("tier")
+            .setDescription("Staff hierarchy tier")
+            .setRequired(true)
+            .addChoices(
+              { name: "CEO / Chief", value: "ceo" },
+              { name: "Senior Admin", value: "senior_admin" },
+              { name: "Junior Admin", value: "junior_admin" },
+              { name: "Manager", value: "manager" },
+              { name: "Senior Moderator", value: "senior_moderator" },
+              { name: "Junior Moderator", value: "junior_moderator" },
+              { name: "Support Staff", value: "support_staff" }
+            )
+        )
+    )
+    .addSubcommand(sub =>
       sub.setName("linkrole")
         .setDescription("Link a Discord @Role to a staff hierarchy tier")
         .addStringOption(o =>
@@ -2550,6 +2568,11 @@ new SlashCommandBuilder()
     .setDescription("View your dinosaur collection and active warriors")
     .addUserOption(o => o.setName("user").setDescription("User to view (optional)").setRequired(false)),
 
+new SlashCommandBuilder()
+    .setName("cash")
+    .setDescription("Check your VEXA/VEXAS balance")
+    .addUserOption(o => o.setName("user").setDescription("User to check (optional)").setRequired(false)),
+   
   new SlashCommandBuilder()
     .setName("team")
     .setDescription("Set or view your 3 active warrior dinosaurs")
@@ -2943,7 +2966,7 @@ client.on("messageCreate", async (message) => {
       if (member && canManageTickets(member)) {
         await message.delete().catch(() => {});
         const warnNotice = await message.channel.send({
-          content: `🔒 ${message.author}, this ticket is claimed by <@${info.claimedById}>. Only the claiming staff member or the **Server Owner** can intervene here.`
+          content: `${CUSTOM_EMOJI.pinLock} ${message.author}, this ticket is claimed by <@${info.claimedById}>. Only the claiming staff member or the **Server Owner** can intervene here.`
         }).catch(() => {});
         if (warnNotice) setTimeout(() => warnNotice.delete().catch(() => {}), 5000);
         return;
@@ -2965,12 +2988,22 @@ client.on("messageCreate", async (message) => {
     const cmd = (parts[0] || "").toLowerCase();
     const args = parts.slice(1);
      
-const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "q", "open", "battle", "b", "coinflip", "cf", "spin", "slots", "s", "mines", "m", "rps", "chess", "uno", "typingrace", "tr", "equip", "team", "warriors", "sell", "stash", "give"]);
+const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "q", "open", "battle", "b", "coinflip", "cf", "spin", "slots", "s", "mines", "m", "rps", "chess", "uno", "typingrace", "tr", "equip", "team", "warriors", "sell", "stash", "give", "cash", "bal", "balance"]);
     if (ecoPrefixCmds.has(cmd)) {
       const cd = checkEcoCooldown(message.author.id, cmd);
       if (cd) return message.reply({ content: cd });
     }
 
+    if (cmd === "cash" || cmd === "bal" || cmd === "balance") {
+      const target = message.mentions.users.first() || message.author;
+      const u = getEconomyUser(target.id);
+      const balEmbed = new EmbedBuilder()
+        .setColor(0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.moneyAnim} ${target.username}'s Balance`)
+        .setDescription(`${CUSTOM_EMOJI.arrow13} **Cash:** **${formatVexa(u.balance)}**`);
+      return message.reply({ embeds: [balEmbed] });
+    }
+     
     if (cmd === "zoo" || cmd === "z") {
       const target = message.mentions.users.first() || message.author;
       return message.reply({ embeds: [buildCategoryZooEmbed(target)] });
@@ -3444,9 +3477,10 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
   }
   saveGlobalLevels();
 
+  // Per-server level-up -> dedicated level channel (or current channel if unset)
   if (leveledUpServer && isModuleEnabled(message.guild.id, "level_auto_msg")) {
-    const levelChannel = (cfg.channels.level && client.channels.cache.get(cfg.channels.level)) || message.channel;
-    if (levelChannel) {
+    const serverLevelChannel = (cfg.channels.level && client.channels.cache.get(cfg.channels.level)) || message.channel;
+    if (serverLevelChannel) {
       const levelUpEmbed = new EmbedBuilder()
         .setColor(0x00A8FC)
         .setTitle("🎉 LEVEL UP!")
@@ -3462,25 +3496,24 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
         )
         .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }));
 
-      await levelChannel.send({
+      await serverLevelChannel.send({
         content: `${message.author}`,
         embeds: [levelUpEmbed]
       }).catch(() => {});
     }
   }
 
+  // Global level-up -> exact chat where the user's last message came from (clean embed, no banner/thumbnail)
   if (leveledUpGlobal && isModuleEnabled(message.guild.id, "level_auto_msg")) {
-    const levelChannel = (cfg.channels.level && client.channels.cache.get(cfg.channels.level)) || message.channel;
-    if (levelChannel) {
-      const globalEmbed = new EmbedBuilder()
-        .setColor(0x00A8FC)
-        .setTitle(`${CUSTOM_EMOJI.congratsAnim} Global Level Up`)
-        .setDescription(
-          `${message.author} reached **Global Level ${globalLvl.level}** and received a gift of **${formatVexa(globalRewardAmount)}**!`
-        );
+    const globalEmbed = new EmbedBuilder()
+      .setColor(0x00A8FC)
+      .setTitle(`${CUSTOM_EMOJI.congratsAnim} Global Level Up`)
+      .setDescription(
+        `${CUSTOM_EMOJI.arrow13} ${message.author} reached **Global Level ${globalLvl.level}**\n` +
+        `${CUSTOM_EMOJI.moneyAnim} **Gift Reward:** **${formatVexa(globalRewardAmount)}**`
+      );
 
-      await levelChannel.send({ embeds: [globalEmbed] }).catch(() => {});
-    }
+    await message.channel.send({ embeds: [globalEmbed] }).catch(() => {});
   }
 });
 
@@ -3502,7 +3535,7 @@ client.on("interactionCreate", async (interaction) => {
         ephemeral: true
       });
     }
-
+     
 /* --- /MODULE POPUP / PANEL COMMAND --- */
 if (commandName === "module") {
   if (!isServerOwner(interaction.user, interaction.guild)) {
@@ -3703,36 +3736,7 @@ if (commandName === "prefix") {
     .addOptions(ALLOWED_PREFIXES.map(p => ({ label: p, value: p, description: `Use "${p} <command>"` })));
   return interaction.reply({ embeds: [embed], components: [new ActionRowBuilder().addComponents(select)], ephemeral: true });
 }
-     
-/* --- Economy Games --- */  
-if (commandName === "battle") return runDinoBattle(interaction, interaction.user, interaction.options.getUser("opponent"), interaction.options.getInteger("bet") || 0);
-    if (commandName === "coinflip") return interaction.reply(runCoinflip(interaction.user.id, interaction.options.getInteger("bet"), interaction.options.getString("side") || "heads"));
-    if (commandName === "spin") return interaction.reply(runSpin(interaction.user.id, interaction.options.getInteger("bet")));
-    if (commandName === "mines") return runMines(interaction, interaction.user, interaction.options.getInteger("bet"), interaction.options.getInteger("bombs") || 3);
-    if (commandName === "rps") return runRps(interaction, interaction.user, interaction.options.getUser("opponent"), interaction.options.getInteger("bet") || 0);
-    if (commandName === "chess") return runChess(interaction, interaction.user, interaction.options.getUser("opponent"), interaction.options.getInteger("bet") || 0);
-    if (commandName === "uno") return runUno(interaction, interaction.user, interaction.options.getUser("opponent"), interaction.options.getInteger("bet") || 0);
-    if (commandName === "typingrace") return runTypingRace(interaction, interaction.user, interaction.options.getInteger("bet"));
-     
-/* --- PREFIX SELECTOR --- */     
-if (commandName === "prefix") {
-      if (interaction.user.id !== interaction.guild?.ownerId) {
-        return interaction.reply({ content: "❌ Only the **Server Owner** can select the server prefix.", ephemeral: true });
-      }
-      const cur = getSelectedServerPrefix(interaction.guildId);
-      const embed = new EmbedBuilder()
-        .setColor(0x8600FF)
-        .setTitle("🔤 Select Server Command Prefix")
-        .setDescription(`Current Prefix: **\`${cur}\`**\n\nChoose a prefix below for economy, dinosaur hunting/battles/auctions, mini-games, and basic moderation (\`ban\`, \`mute\`, \`warn\`).`);
-      const select = new StringSelectMenuBuilder()
-        .setCustomId("prefix_select_menu")
-        .setPlaceholder("Choose a prefix")
-        .addOptions(ALLOWED_PREFIXES.map(p => ({ label: p, value: p, description: `Use "${p} <command>"` })));
-      return interaction.reply({ embeds: [embed], components: [new ActionRowBuilder().addComponents(select)], ephemeral: true });
-    }
-
-
-     
+  
     /* --- HUNT / ZOO / TEAM / OPEN / EQUIP / DAILY / QUEST / AUCTION --- */ 
     if (commandName === "hunt") {
       const res = performHunt(interaction.user.id);
@@ -3753,13 +3757,39 @@ if (commandName === "prefix") {
       return interaction.reply({ embeds: [buildStashEmbed(targetUser, interaction.guildId)] });
     }
 
+    if (commandName === "cash") {
+      const cd = checkEcoCooldown(interaction.user.id, "cash");
+      if (cd) return interaction.reply({ content: cd, ephemeral: true });
+
+      const target = interaction.options.getUser("user") || interaction.user;
+      const u = getEconomyUser(target.id);
+      const balEmbed = new EmbedBuilder()
+        .setColor(0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.moneyAnim} ${target.username}'s Balance`)
+        .setDescription(`${CUSTOM_EMOJI.arrow13} **Cash:** **${formatVexa(u.balance)}**`);
+      return interaction.reply({ embeds: [balEmbed] });
+    }
+
     if (commandName === "cgive") {
       const cd = checkEcoCooldown(interaction.user.id, "give");
       if (cd) return interaction.reply({ content: cd, ephemeral: true });
+
       const recipient = interaction.options.getUser("user");
       const amount = interaction.options.getInteger("amount");
       const res = executeGiveCurrency(interaction.user, recipient, amount);
-      return interaction.reply({ content: res.text, ephemeral: !res.ok });
+      if (!res.ok) return interaction.reply({ content: res.text, ephemeral: true });
+
+      const isFounder = BOT_FOUNDER_IDS.has(interaction.user.id);
+      const giveEmbed = new EmbedBuilder()
+        .setColor(0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.moneyAnim} ${isFounder ? "Founder VEXA Grant" : "VEXA Transfer"}`)
+        .setDescription(
+          `${CUSTOM_EMOJI.arrow13} **From:** ${interaction.user}\n` +
+          `${CUSTOM_EMOJI.arrow13} **To:** ${recipient}\n` +
+          `${CUSTOM_EMOJI.arrow13} **Amount:** **${formatVexa(amount)}**\n` +
+          `${CUSTOM_EMOJI.checkAnim} **${isFounder ? "Recipient Balance" : "Your Remaining Balance"}:** **${formatVexa(isFounder ? getEconomyUser(recipient.id).balance : getEconomyUser(interaction.user.id).balance)}**`
+        );
+      return interaction.reply({ embeds: [giveEmbed] });
     }
 
     if (commandName === "sell") {
@@ -4862,14 +4892,16 @@ if (sub === "linkrole") {
 
     /* --- TICKET PANEL --- */
     if (commandName === "panel") {
+      if (!isGuildAdmin(member)) return noPerm();
+
       const embed = new EmbedBuilder()
         .setColor(0x8600FF)
         .setTitle(`🎟️ ${interaction.guild.name} Ticket System`)
         .setDescription(
           "Select a ticket type from the dropdown menu below.\n\n" +
-          "❓ General Support\n" +
-          "⚠️ Member Reports\n" +
-          "⚖️ Punishment Appeals"
+          `${CUSTOM_EMOJI.arrow13} ❓ **General Support**\n` +
+          `${CUSTOM_EMOJI.arrow13} ⚠️ **Member Reports**\n` +
+          `${CUSTOM_EMOJI.arrow13} ⚖️ **Punishment Appeals**`
         )
         .setImage(BANNER)
         .setThumbnail(interaction.guild.iconURL() || THUMBNAIL)
@@ -4900,10 +4932,63 @@ if (sub === "linkrole") {
         ]);
 
       const row = new ActionRowBuilder().addComponents(menu);
-
       return interaction.reply({ embeds: [embed], components: [row] });
     }
 
+    /* --- ELEVATE TICKET TO OWNER OR CEO (PRIVATE) --- */
+    if (commandName === "elevate") {
+      if (!isTicketChannel(interaction.channel)) {
+        return interaction.reply({
+          content: `${CUSTOM_EMOJI.crossAnim} This command can only be used inside a ticket channel.`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      const info = parseTicketTopic(interaction.channel.topic);
+      const ownerCheck = isServerOwner(interaction.user, interaction.guild);
+      const isClaimer = info.claimedById === interaction.user.id;
+
+      if (!ownerCheck && !isClaimer) {
+        return interaction.reply({
+          content: info.claimedById
+            ? `${CUSTOM_EMOJI.pinLock} Only the staff member who claimed this ticket (<@${info.claimedById}>) or the **Server Owner** can elevate it.`
+            : `${CUSTOM_EMOJI.warningAnim} Claim this ticket first before elevating it.`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      const target = interaction.options.getString("target");
+      const reason = interaction.options.getString("reason") || "Payment / cash matter or further assistance required";
+      const targetLabel = target === "owner" ? "Server Owner" : "CEO / Chief";
+      const newStatus = target === "owner" ? "Escalated to Owner" : "Escalated to CEO";
+
+      await interaction.channel.setTopic(
+        buildTicketTopic({
+          openerId: info.openerId,
+          claimedById: info.claimedById,
+          status: newStatus
+        })
+      ).catch(() => {});
+
+      const privateEmbed = new EmbedBuilder()
+        .setColor(0xF59E0B)
+        .setTitle(`${CUSTOM_EMOJI.pinLock} Private Ticket Escalation — ${targetLabel}`)
+        .setDescription(
+          `${CUSTOM_EMOJI.arrow13} **Ticket:** ${interaction.channel} (\`${interaction.channel.name}\`)\n` +
+          `${CUSTOM_EMOJI.arrow13} **Escalated By:** ${interaction.user}\n` +
+          `${CUSTOM_EMOJI.arrow13} **Target Tier:** **${targetLabel}**\n` +
+          `${CUSTOM_EMOJI.arrow13} **Reason:** ${reason}`
+        )
+        .setTimestamp();
+
+      await interaction.user.send({ embeds: [privateEmbed] }).catch(() => {});
+
+      return interaction.reply({
+        content: `${CUSTOM_EMOJI.checkAnim} Ticket escalated privately to **${targetLabel}** (sent to your DMs).`,
+        flags: MessageFlags.Ephemeral
+      });
+    }
+     
     /* --- TIC TAC TOE --- */
     if (commandName === "tictactoe") {
       const type = interaction.options.getString("mode");
@@ -5735,7 +5820,7 @@ if (interaction.customId === "prefix_select_menu") {
       }
     }
 
-    /* --- 2. SELECT MENU TICKETS --- */
+   /* --- SELECT MENU TICKETS --- */
     if (interaction.customId === "ticket_menu") {
       const type = interaction.values[0];
       const cfg = getGuildConfig(interaction.guild.id);
@@ -5839,12 +5924,11 @@ if (interaction.customId === "prefix_select_menu") {
       });
 
       return interaction.reply({
-        content: `✅ Ticket created: ${channel}`,
-        ephemeral: true
+        content: `${CUSTOM_EMOJI.checkAnim} Ticket created: ${channel}`,
+        flags: MessageFlags.Ephemeral
       });
     }
-  }
-
+     
   /* =========================================================
      VOICE CONTROL PANEL: MODAL SUBMISSIONS
   ========================================================= */
@@ -6024,7 +6108,10 @@ if (interaction.customId === "module_toggle_mode") {
     /* --- CLAIM TICKET (OPEN TO ANY STAFF, LOCKED TO OTHERS AFTER CLAIM EXCEPT OWNER) --- */
     if (interaction.customId === "claim_ticket") {
       if (!canManageTickets(interaction.member)) {
-        return interaction.reply({ content: "❌ Only server staff can claim tickets!", ephemeral: true });
+        return interaction.reply({
+          content: `${CUSTOM_EMOJI.crossAnim} Only server staff can claim tickets!`,
+          flags: MessageFlags.Ephemeral
+        });
       }
 
       const info = parseTicketTopic(interaction.channel.topic);
@@ -6032,15 +6119,15 @@ if (interaction.customId === "module_toggle_mode") {
 
       if (info.claimedById && info.claimedById !== interaction.user.id && !ownerCheck) {
         return interaction.reply({
-          content: `🔒 This ticket is already claimed by <@${info.claimedById}>. Only they or the **Server Owner** can intervene.`,
-          ephemeral: true
+          content: `${CUSTOM_EMOJI.pinLock} This ticket is already claimed by <@${info.claimedById}>. Only they or the **Server Owner** can intervene.`,
+          flags: MessageFlags.Ephemeral
         });
       }
 
       if (info.claimedById === interaction.user.id) {
         return interaction.reply({
-          content: "⚠️ You have already claimed this ticket!",
-          ephemeral: true
+          content: `${CUSTOM_EMOJI.warningAnim} You have already claimed this ticket!`,
+          flags: MessageFlags.Ephemeral
         });
       }
 
@@ -6092,13 +6179,28 @@ if (interaction.customId === "module_toggle_mode") {
         .setStyle(ButtonStyle.Danger);
 
       const updatedRow = new ActionRowBuilder().addComponents(claimButton, closeButton);
-      await interaction.update({ components: [updatedRow] }).catch(() => {});
 
-      return interaction.channel.send({
-        content: `📌 **Ticket Claimed!** ${interaction.user} is now handling this ticket. Other staff are locked out unless elevated or intervened by the **Server Owner**. Use \`/elevate\` to escalate to **Owner** or **CEO**.`
+      const originalEmbed = interaction.message.embeds?.[0];
+      const updatedEmbed = originalEmbed
+        ? EmbedBuilder.from(originalEmbed).setDescription(
+            (originalEmbed.description || "").replace(
+              /\*\*Status:\*\*\s*🟡\s*Unclaimed/i,
+              `**Status:** 🟢 Claimed by ${interaction.user}`
+            )
+          )
+        : null;
+
+      await interaction.update({
+        embeds: updatedEmbed ? [updatedEmbed] : interaction.message.embeds,
+        components: [updatedRow]
+      }).catch(() => {});
+
+      return interaction.followUp({
+        content: `${CUSTOM_EMOJI.pinLock} **Ticket Claimed!** You (${interaction.user}) are now handling this ticket privately. Other staff are locked out unless elevated or intervened by the **Server Owner**. Use \`/elevate\` to escalate to **Owner** or **CEO**.`,
+        flags: MessageFlags.Ephemeral
       });
     }
-
+     
     /* --- CLOSE TICKET WITH ADVANCED HTML TRANSCRIPT --- */
     if (interaction.customId === "close_ticket") {
       await interaction.reply({
