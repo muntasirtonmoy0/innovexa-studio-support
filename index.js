@@ -6203,9 +6203,16 @@ if (interaction.customId === "module_toggle_mode") {
      
     /* --- CLOSE TICKET WITH ADVANCED HTML TRANSCRIPT --- */
     if (interaction.customId === "close_ticket") {
+      if (!canManageTickets(interaction.member) && parseTicketTopic(interaction.channel.topic).openerId !== interaction.user.id) {
+        return interaction.reply({
+          content: `${CUSTOM_EMOJI.crossAnim} Only staff or the ticket opener can close this ticket.`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
       await interaction.reply({
-        content: "📑 Generating transcript and closing ticket in **5 seconds**...",
-        ephemeral: true
+        content: `${CUSTOM_EMOJI.noteAnim} Generating transcript and closing ticket in **5 seconds**...`,
+        flags: MessageFlags.Ephemeral
       });
 
       const fetchedMessages = await interaction.channel.messages.fetch({ limit: 100 });
@@ -6306,7 +6313,7 @@ if (interaction.customId === "module_toggle_mode") {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>#${escapeHtml(interaction.channel.name)}</title>
   <style>
-- { box-sizing: border-box; margin: 0; padding: 0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       background-color: #313338;
       color: #dbdee1;
