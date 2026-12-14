@@ -2431,6 +2431,27 @@ const commands = [
       sub.setName("variables")
         .setDescription("View all available variables for the embed builder")
     ),
+
+  new SlashCommandBuilder()
+    .setName("test")
+    .setDescription("Simulate Level Up, Welcome, Goodbye, Boost, or All event messages (Admin Only)")
+    .addStringOption(o =>
+      o.setName("event")
+        .setDescription("Which event to simulate (default: All)")
+        .setRequired(false)
+        .addChoices(
+          { name: "All Events (Level, Welcome, Goodbye & Boost)", value: "all" },
+          { name: "Level Up (Per-Server + Global)", value: "level" },
+          { name: "Welcome Message", value: "welcome" },
+          { name: "Goodbye Message", value: "goodbye" },
+          { name: "Boost Message", value: "boost" }
+        )
+    )
+    .addUserOption(o =>
+      o.setName("user")
+        .setDescription("Target user to simulate with (default: you)")
+        .setRequired(false)
+    ),
    
   new SlashCommandBuilder()
     .setName("unlock")
@@ -3806,6 +3827,171 @@ client.on("interactionCreate", async (interaction) => {
       });
     }
 
+/* --- /TEST COMMAND (SIMULATE LEVEL, WELCOME, GOODBYE, BOOST, OR ALL) --- */
+    if (commandName === "test") {
+      if (!isGuildAdmin(member)) return noPerm();
+
+      const targetEvent = interaction.options.getString("event") || "all";
+      const targetUser = interaction.options.getUser("user") || interaction.user;
+      const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => interaction.member);
+      const cfg = getGuildConfig(interaction.guildId);
+
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+      const sentResults = [];
+
+      // 1. LEVEL UP (Per-Server + Global)
+      if (targetEvent === "all" || targetEvent === "level") {
+        const serverLvl = getGuildUserLevel(interaction.guildId, targetUser.id);
+        const globalLvl = getGlobalUserLevel(targetUser.id);
+        const neededServerXP = serverLvl.level * 100;
+        const neededGlobalXP = globalLvl.level * 100;
+        const sampleReward = 10000 + Math.max(0, globalLvl.level - 2) * 5000;
+
+        const serverLevelChannel = (cfg.channels.level && client.channels.cache.get(cfg.channels.level)) || interaction.channel;
+        const lvlCtx = {
+          member: targetMember,
+          user: targetUser,
+          guild: interaction.guild,
+          client: interaction.client,
+          level: serverLvl.level,
+          xp: serverLvl.xp,
+          neededXp: neededServerXP,
+          globalLevel: globalLvl.level,
+          globalXp: globalLvl.xp,
+          reward: formatVexa(sampleReward)
+        };
+
+        const serverPayload = buildCustomEventMessagePayload(interaction.guild, "level", lvlCtx, () => {
+          const levelUpEmbed = new EmbedBuilder()
+            .setColor(0x00A8FC)
+            .setTitle("🎉 LEVEL UP!")
+            .setDescription(
+              "🌸 **A NEW DECREE** 🌸\n\n" +
+              "**CONGRATULATIONS** 🧑‍🌾\n" +
+              `**${targetMember?.displayName || targetUser.username}!** YOU REACHED **LEVEL ${serverLvl.level}** IN **${interaction.guild.name}** 💧\n` +
+              `${CUSTOM_EMOJI.rank} **Global Level:** **${globalLvl.level}** (*${globalLvl.xp}/${neededGlobalXP} XP*)\n\n` +
+              "🕊️ **KEEP STRIVING 〜**\n" +
+              "**GREATNESS AWAITS**\n" +
+              "**AT THE NEXT STEP OF 〜**\n" +
+              "**YOUR PATH 〜 <3.** 🕊️"
+            )
+            .setThumbnail(targetUser.displayAvatarURL({ dynamic: true, size: 256 }));
+
+          return { content: `${targetUser}`, embeds: [levelUpEmbed] };
+        });
+
+        await serverLevelChannel.send(serverPayload).catch(() => {});
+
+        const globalEmbed = new EmbedBuilder()
+          .setColor(0x00A8FC)
+          .setTitle(`${CUSTOM_EMOJI.congratsAnim} Global Level Up`)
+          .setDescription(
+            `${CUSTOM_EMOJI.arrow13} ${targetUser} reached **Global Level ${globalLvl.level}**\n` +
+            `${CUSTOM_EMOJI.moneyAnim} **Gift Reward:** **${formatVexa(sampleReward)}**`
+          );
+
+        await interaction.channel.send({ embeds: [globalEmbed] }).catch(() => {});
+        sentResults.push(`${CUSTOM_EMOJI.rank} **Level Up** → ${serverLevelChannel} & ${interaction.channel}`);
+      }
+
+      // 2. WELCOME
+      if (targetEvent === "all" || targetEvent === "welcome") {
+        const welcomeChannel = (cfg.channels.welcome && client.channels.cache.get(cfg.channels.welcome)) || interaction.channel;
+        const welcomePayload = buildCustomEventMessagePayload(
+          interaction.guild,
+          "welcome",
+          { member: targetMember, user: targetUser, guild: interaction.guild, client: interaction.client },
+          () => {
+            const formattedWelcome = formatTemplate(cfg.messages.welcome, { member: targetMember, guild: interaction.guild });
+            const embed = new EmbedBuilder()
+              .setColor(0x8600FF)
+              .setAuthor({ name: targetUser.username, iconURL: targetUser.displayAvatarURL() })
+              .setTitle(`🎉 Welcome to ${interaction.guild.name}!`)
+              .setDescription(`${formattedWelcome}\n\n✨ We hope you enjoy your stay!`)
+              .setThumbnail(targetUser.displayAvatarURL({ dynamic: true }))
+              .setImage(BANNER)
+              .setFooter({ text: `You are our #${interaction.guild.memberCount} member!` })
+              .setTimestamp();
+
+            return { content: `${targetUser}`, embeds: [embed] };
+          }
+        );
+
+        await welcomeChannel.send(welcomePayload).catch(() => {});
+        sentResults.push(`${CUSTOM_EMOJI.checkAnim} **Welcome** → ${welcomeChannel}`);
+      }
+
+      // 3. GOODBYE
+      if (targetEvent === "all" || targetEvent === "goodbye") {
+        const goodbyeChannel = (cfg.channels.goodbye && client.channels.cache.get(cfg.channels.goodbye)) || interaction.channel;
+        const goodbyePayload = buildCustomEventMessagePayload(
+          interaction.guild,
+          "goodbye",
+          { member: targetMember, user: targetUser, guild: interaction.guild, client: interaction.client },
+          () => {
+            const formattedGoodbye = formatTemplate(cfg.messages.goodbye, { member: targetMember, guild: interaction.guild });
+            const embed = new EmbedBuilder()
+              .setColor(0xED4245)
+              .setAuthor({
+                name: targetUser.username,
+                iconURL: targetUser.displayAvatarURL({ dynamic: true })
+              })
+              .setTitle(`👋 Goodbye from ${interaction.guild.name}`)
+              .setDescription(`${formattedGoodbye}\n\n💔 We're sad to see you go\n🌍 You're always welcome back!`)
+              .setThumbnail(targetUser.displayAvatarURL({ dynamic: true }))
+              .setImage(BANNER)
+              .setFooter({ text: `We now have ${interaction.guild.memberCount} members...` })
+              .setTimestamp();
+
+            return { embeds: [embed] };
+          }
+        );
+
+        await goodbyeChannel.send(goodbyePayload).catch(() => {});
+        sentResults.push(`${CUSTOM_EMOJI.crossAnim} **Goodbye** → ${goodbyeChannel}`);
+      }
+
+      // 4. BOOST
+      if (targetEvent === "all" || targetEvent === "boost") {
+        const boostChannel = (cfg.channels.boost && client.channels.cache.get(cfg.channels.boost)) || interaction.channel;
+        const boostPayload = buildCustomEventMessagePayload(
+          interaction.guild,
+          "boost",
+          { member: targetMember, user: targetUser, guild: interaction.guild, client: interaction.client },
+          () => {
+            const formattedBoost = formatTemplate(cfg.messages.boost, { member: targetMember, guild: interaction.guild });
+            const embed = new EmbedBuilder()
+              .setColor(0xFF73FA)
+              .setTitle("🚀 New Server Boost!")
+              .setDescription(
+                `${formattedBoost}\n\n` +
+                `Your support helps us improve **${interaction.guild.name}**, unlock new perks, and keep the community growing stronger every day.\n\n` +
+                `✨ We truly appreciate your support and generosity!`
+              )
+              .setThumbnail(targetUser.displayAvatarURL({ dynamic: true }))
+              .setImage(BANNER)
+              .setFooter({ text: `${interaction.guild.name} Booster System` })
+              .setTimestamp();
+
+            return { content: `🎉 ${targetUser} just boosted the server!`, embeds: [embed] };
+          }
+        );
+
+        await boostChannel.send(boostPayload).catch(() => {});
+        sentResults.push(`${CUSTOM_EMOJI.boostAnim} **Boost** → ${boostChannel}`);
+      }
+
+      const summaryEmbed = new EmbedBuilder()
+        .setColor(0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.settings} Test Event Dispatched`)
+        .setDescription(sentResults.join("\n"))
+        .setFooter({ text: "Uses custom /embedbuilder settings if enabled, otherwise default" })
+        .setTimestamp();
+
+      return interaction.editReply({ embeds: [summaryEmbed] });
+    }
+     
 if (commandName === "embedbuilder") {
       if (!isGuildAdmin(member)) return noPerm();
       const sub = interaction.options.getSubcommand();
