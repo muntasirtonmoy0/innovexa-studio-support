@@ -439,6 +439,169 @@ function formatTemplate(template, { member, guild, level }) {
 }
 
 /* =========================================================
+   MIMU-LIKE EMBED BUILDER & VARIABLE ENGINE
+========================================================= */
+const EMBED_EVENT_TYPES = ["level", "welcome", "goodbye", "boost"];
+
+function isValidHttpUrl(val) {
+  if (!val || typeof val !== "string") return false;
+  const trimmed = val.trim();
+  return /^https?:\/\/\S+$/i.test(trimmed);
+}
+
+function getDefaultEmbedConfig() {
+  return {
+    enabled: false,
+    content: null,
+    title: null,
+    description: null,
+    color: "#00A8FC",
+    thumbnail: null, // e.g. "{server_thumbnail}", "{user_avatar}", or URL
+    banner: null,    // Custom banner link or placeholder
+    footer: null,
+    timestamp: true
+  };
+}
+
+function ensureGuildEmbeds(cfg) {
+  if (!cfg.embeds || typeof cfg.embeds !== "object") {
+    cfg.embeds = {};
+  }
+  for (const key of EMBED_EVENT_TYPES) {
+    cfg.embeds[key] = {
+      ...getDefaultEmbedConfig(),
+      ...(cfg.embeds[key] || {})
+    };
+  }
+  return cfg.embeds;
+}
+
+function resolveEmbedVariables(rawText, ctx = {}) {
+  if (!rawText || typeof rawText !== "string") return "";
+
+  const member = ctx.member || null;
+  const user = member?.user || ctx.user || null;
+  const guild = ctx.guild || member?.guild || null;
+  const botUser = ctx.client?.user || (typeof client !== "undefined" ? client.user : null);
+
+  const serverIconUrl = guild?.iconURL({ dynamic: true, size: 512 }) || null;
+  const serverBannerUrl = guild?.bannerURL({ dynamic: true, size: 1024 }) || null;
+  const userAvatarUrl = user?.displayAvatarURL({ dynamic: true, size: 512 }) || null;
+  const botAvatarUrl = botUser?.displayAvatarURL({ dynamic: true, size: 512 }) || null;
+
+  const replacements = {
+    "{user}": user ? `<@${user.id}>` : "",
+    "{user_id}": user ? user.id : "",
+    "{username}": user?.username || member?.displayName || "Member",
+    "{displayname}": member?.displayName || user?.username || "Member",
+    "{tag}": user?.tag || user?.username || "Member",
+    "{user_avatar}": userAvatarUrl || "",
+    "{server}": guild?.name || "Server",
+    "{server_id}": guild?.id || "",
+    "{membercount}": String(guild?.memberCount ?? 0),
+    "{member_count}": String(guild?.memberCount ?? 0),
+    "{server_icon}": serverIconUrl || "",
+    "{server_thumbnail}": serverIconUrl || THUMBNAIL || "",
+    "{server_banner}": serverBannerUrl || BANNER || "",
+    "{bot_avatar}": botAvatarUrl || THUMBNAIL || "",
+    "{level}": ctx.level !== undefined ? String(ctx.level) : "",
+    "{xp}": ctx.xp !== undefined ? String(ctx.xp) : "",
+    "{needed_xp}": ctx.neededXp !== undefined ? String(ctx.neededXp) : "",
+    "{global_level}": ctx.globalLevel !== undefined ? String(ctx.globalLevel) : "",
+    "{global_xp}": ctx.globalXp !== undefined ? String(ctx.globalXp) : "",
+    "{reward}": ctx.reward !== undefined ? String(ctx.reward) : "",
+    "{boosts}": String(guild?.premiumSubscriptionCount ?? 0),
+    "{boost_tier}": String(guild?.premiumTier ?? 0)
+  };
+
+  let out = rawText;
+  for (const [token, value] of Object.entries(replacements)) {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(escaped, "gi"), value);
+  }
+  return out;
+}
+
+function resolveMediaUrl(rawInput, ctx = {}, fallbackUrl = null) {
+  if (!rawInput || typeof rawInput !== "string") return fallbackUrl;
+  const trimmed = rawInput.trim();
+  if (!trimmed) return fallbackUrl;
+
+  const lower = trimmed.toLowerCase();
+  const member = ctx.member || null;
+  const user = member?.user || ctx.user || null;
+  const guild = ctx.guild || member?.guild || null;
+  const botUser = ctx.client?.user || (typeof client !== "undefined" ? client.user : null);
+
+  if (lower === "{server_thumbnail}" || lower === "{server_icon}") {
+    return guild?.iconURL({ dynamic: true, size: 512 }) || THUMBNAIL || fallbackUrl;
+  }
+  if (lower === "{server_banner}") {
+    return guild?.bannerURL({ dynamic: true, size: 1024 }) || BANNER || fallbackUrl;
+  }
+  if (lower === "{user_avatar}") {
+    return user?.displayAvatarURL({ dynamic: true, size: 512 }) || fallbackUrl;
+  }
+  if (lower === "{bot_avatar}") {
+    return botUser?.displayAvatarURL({ dynamic: true, size: 512 }) || THUMBNAIL || fallbackUrl;
+  }
+
+  const expanded = resolveEmbedVariables(trimmed, ctx).trim();
+  if (isValidHttpUrl(expanded)) return expanded;
+  return fallbackUrl;
+}
+
+function parseHexColor(rawColor, fallbackHex = 0x00A8FC) {
+  if (!rawColor) return fallbackHex;
+  const clean = String(rawColor).trim().replace(/^#/, "");
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return parseInt(clean, 16);
+  }
+  return fallbackHex;
+}
+
+function buildCustomEventMessagePayload(guild, eventKey, ctx = {}, fallbackFn = null) {
+  const cfg = getGuildConfig(guild.id);
+  const embedsMap = ensureGuildEmbeds(cfg);
+  const conf = embedsMap[eventKey];
+
+  if (!conf || !conf.enabled) {
+    return typeof fallbackFn === "function" ? fallbackFn() : null;
+  }
+
+  const resolvedTitle = conf.title ? resolveEmbedVariables(conf.title, ctx).slice(0, 256) : null;
+  const resolvedDesc = conf.description ? resolveEmbedVariables(conf.description, ctx).slice(0, 4096) : null;
+  const resolvedFooter = conf.footer ? resolveEmbedVariables(conf.footer, ctx).slice(0, 2048) : null;
+  const resolvedContent = conf.content ? resolveEmbedVariables(conf.content, ctx).slice(0, 2000) : null;
+
+  const defaultThumb = eventKey === "level"
+    ? (ctx.user?.displayAvatarURL({ dynamic: true, size: 256 }) || THUMBNAIL)
+    : (guild.iconURL({ dynamic: true, size: 256 }) || THUMBNAIL);
+
+  const defaultBanner = eventKey === "level" ? null : BANNER;
+
+  const thumbUrl = conf.thumbnail !== null && conf.thumbnail !== undefined
+    ? resolveMediaUrl(conf.thumbnail, ctx, defaultThumb)
+    : defaultThumb;
+
+  const bannerUrl = conf.banner !== null && conf.banner !== undefined
+    ? resolveMediaUrl(conf.banner, ctx, defaultBanner)
+    : defaultBanner;
+
+  const embed = new EmbedBuilder().setColor(parseHexColor(conf.color, 0x00A8FC));
+  if (resolvedTitle) embed.setTitle(resolvedTitle);
+  if (resolvedDesc) embed.setDescription(resolvedDesc);
+  if (thumbUrl && isValidHttpUrl(thumbUrl)) embed.setThumbnail(thumbUrl);
+  if (bannerUrl && isValidHttpUrl(bannerUrl)) embed.setImage(bannerUrl);
+  if (resolvedFooter) embed.setFooter({ text: resolvedFooter });
+  if (conf.timestamp !== false) embed.setTimestamp();
+
+  const payload = { embeds: [embed] };
+  if (resolvedContent) payload.content = resolvedContent;
+  return payload;
+}
+
+/* =========================================================
    PER-SERVER OWNER 2FA / PIN AUTHENTICATION
 ========================================================= */
 const unlockedOwnerSessions = new Map();
@@ -2175,7 +2338,100 @@ const commands = [
         .setDescription("Current PIN (required if changing an existing PIN)")
         .setRequired(false)
     ),
-
+   
+  new SlashCommandBuilder()
+    .setName("embedbuilder")
+    .setDescription("Mimu-like custom embed builder for Level, Welcome, Goodbye & Boost (Admin Only)")
+    .addSubcommand(sub =>
+      sub.setName("set")
+        .setDescription("Configure or update a custom event embed")
+        .addStringOption(o =>
+          o.setName("event")
+            .setDescription("Target event")
+            .setRequired(true)
+            .addChoices(
+              { name: "Level Up", value: "level" },
+              { name: "Welcome", value: "welcome" },
+              { name: "Goodbye", value: "goodbye" },
+              { name: "Boost", value: "boost" }
+            )
+        )
+        .addBooleanOption(o =>
+          o.setName("enabled")
+            .setDescription("Enable or disable this custom embed")
+            .setRequired(true)
+        )
+        .addStringOption(o =>
+          o.setName("title")
+            .setDescription("Embed title (supports variables)")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("description")
+            .setDescription("Embed description (supports variables)")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("color")
+            .setDescription("Hex color e.g. #00A8FC or 8600FF")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("thumbnail")
+            .setDescription("{server_thumbnail}, {server_icon}, {user_avatar}, {bot_avatar}, or https://... URL")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("banner")
+            .setDescription("Custom banner link (https://...) or {server_banner} / {user_avatar}")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("footer")
+            .setDescription("Embed footer text (supports variables)")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("content")
+            .setDescription("Optional message text above embed (supports variables)")
+            .setRequired(false)
+        )
+    )
+    .addSubcommand(sub =>
+      sub.setName("preview")
+        .setDescription("Preview how an event's embed renders with sample data")
+        .addStringOption(o =>
+          o.setName("event")
+            .setDescription("Target event")
+            .setRequired(true)
+            .addChoices(
+              { name: "Level Up", value: "level" },
+              { name: "Welcome", value: "welcome" },
+              { name: "Goodbye", value: "goodbye" },
+              { name: "Boost", value: "boost" }
+            )
+        )
+    )
+    .addSubcommand(sub =>
+      sub.setName("clear")
+        .setDescription("Reset an event embed back to default")
+        .addStringOption(o =>
+          o.setName("event")
+            .setDescription("Target event")
+            .setRequired(true)
+            .addChoices(
+              { name: "Level Up", value: "level" },
+              { name: "Welcome", value: "welcome" },
+              { name: "Goodbye", value: "goodbye" },
+              { name: "Boost", value: "boost" }
+            )
+        )
+    )
+    .addSubcommand(sub =>
+      sub.setName("variables")
+        .setDescription("View all available variables for the embed builder")
+    ),
+   
   new SlashCommandBuilder()
     .setName("unlock")
     .setDescription("Unlock major owner actions for 10 minutes (Server Owner Only)")
@@ -3481,29 +3737,43 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
   if (leveledUpServer && isModuleEnabled(message.guild.id, "level_auto_msg")) {
     const serverLevelChannel = (cfg.channels.level && client.channels.cache.get(cfg.channels.level)) || message.channel;
     if (serverLevelChannel) {
-      const levelUpEmbed = new EmbedBuilder()
-        .setColor(0x00A8FC)
-        .setTitle("🎉 LEVEL UP!")
-        .setDescription(
-          "🌸 **A NEW DECREE** 🌸\n\n" +
-          "**CONGRATULATIONS** 🧑‍🌾\n" +
-          `**${message.member?.displayName || message.author.username}!** YOU REACHED **LEVEL ${serverLvl.level}** IN **${message.guild.name}** 💧\n` +
-          `${CUSTOM_EMOJI.rank} **Global Level:** **${globalLvl.level}** (*${globalLvl.xp}/${neededGlobalXP} XP*)\n\n` +
-          "🕊️ **KEEP STRIVING 〜**\n" +
-          "**GREATNESS AWAITS**\n" +
-          "**AT THE NEXT STEP OF 〜**\n" +
-          "**YOUR PATH 〜 <3.** 🕊️"
-        )
-        .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }));
+      const lvlCtx = {
+        member: message.member,
+        user: message.author,
+        guild: message.guild,
+        client,
+        level: serverLvl.level,
+        xp: serverLvl.xp,
+        neededXp: neededServerXP,
+        globalLevel: globalLvl.level,
+        globalXp: globalLvl.xp,
+        reward: formatVexa(globalRewardAmount)
+      };
 
-      await serverLevelChannel.send({
-        content: `${message.author}`,
-        embeds: [levelUpEmbed]
-      }).catch(() => {});
+      const payload = buildCustomEventMessagePayload(message.guild, "level", lvlCtx, () => {
+        const levelUpEmbed = new EmbedBuilder()
+          .setColor(0x00A8FC)
+          .setTitle("🎉 LEVEL UP!")
+          .setDescription(
+            "🌸 **A NEW DECREE** 🌸\n\n" +
+            "**CONGRATULATIONS** 🧑‍🌾\n" +
+            `**${message.member?.displayName || message.author.username}!** YOU REACHED **LEVEL ${serverLvl.level}** IN **${message.guild.name}** 💧\n` +
+            `${CUSTOM_EMOJI.rank} **Global Level:** **${globalLvl.level}** (*${globalLvl.xp}/${neededGlobalXP} XP*)\n\n` +
+            "🕊️ **KEEP STRIVING 〜**\n" +
+            "**GREATNESS AWAITS**\n" +
+            "**AT THE NEXT STEP OF 〜**\n" +
+            "**YOUR PATH 〜 <3.** 🕊️"
+          )
+          .setThumbnail(message.author.displayAvatarURL({ dynamic: true, size: 256 }));
+
+        return { content: `${message.author}`, embeds: [levelUpEmbed] };
+      });
+
+      await serverLevelChannel.send(payload).catch(() => {});
     }
   }
 
-  // Global level-up -> exact chat where the user's last message came from (clean embed, no banner/thumbnail)
+  // Global level-up -> exact chat where the user's last message came from
   if (leveledUpGlobal && isModuleEnabled(message.guild.id, "level_auto_msg")) {
     const globalEmbed = new EmbedBuilder()
       .setColor(0x00A8FC)
@@ -3534,6 +3804,107 @@ client.on("interactionCreate", async (interaction) => {
         content: "❌ You don't have permission to do this.",
         ephemeral: true
       });
+    }
+
+if (commandName === "embedbuilder") {
+      if (!isGuildAdmin(member)) return noPerm();
+      const sub = interaction.options.getSubcommand();
+
+      if (sub === "variables") {
+        const varEmbed = new EmbedBuilder()
+          .setColor(0x00A8FC)
+          .setTitle(`${CUSTOM_EMOJI.magicBookAnim} Embed Builder Variables`)
+          .setDescription(
+            `${CUSTOM_EMOJI.arrow13} **User:** \`{user}\`, \`{username}\`, \`{displayname}\`, \`{tag}\`, \`{user_id}\`, \`{user_avatar}\`\n` +
+            `${CUSTOM_EMOJI.arrow13} **Server:** \`{server}\`, \`{server_id}\`, \`{membercount}\`, \`{boosts}\`, \`{boost_tier}\`\n` +
+            `${CUSTOM_EMOJI.arrow13} **Media:** \`{server_thumbnail}\`, \`{server_icon}\`, \`{server_banner}\`, \`{bot_avatar}\`, or any \`https://...\` link\n` +
+            `${CUSTOM_EMOJI.arrow13} **Leveling:** \`{level}\`, \`{xp}\`, \`{needed_xp}\`, \`{global_level}\`, \`{global_xp}\`, \`{reward}\``
+          )
+          .setTimestamp();
+        return interaction.reply({ embeds: [varEmbed], flags: MessageFlags.Ephemeral });
+      }
+
+      if (sub !== "preview" && !(await requireOwnerAuth(interaction))) return;
+
+      const eventKey = interaction.options.getString("event");
+      const cfg = getGuildConfig(interaction.guildId);
+      const embedsMap = ensureGuildEmbeds(cfg);
+      const current = embedsMap[eventKey] || getDefaultEmbedConfig();
+
+      if (sub === "set") {
+        const enabledOpt = interaction.options.getBoolean("enabled");
+        const titleOpt = interaction.options.getString("title");
+        const descOpt = interaction.options.getString("description");
+        const colorOpt = interaction.options.getString("color");
+        const thumbOpt = interaction.options.getString("thumbnail");
+        const bannerOpt = interaction.options.getString("banner");
+        const footerOpt = interaction.options.getString("footer");
+        const contentOpt = interaction.options.getString("content");
+
+        if (thumbOpt && !thumbOpt.trim().startsWith("{") && !isValidHttpUrl(thumbOpt)) {
+          return interaction.reply({
+            content: `${CUSTOM_EMOJI.crossAnim} Thumbnail must be a valid \`http://\`/\`https://\` URL or a placeholder like \`{server_thumbnail}\` or \`{user_avatar}\`.`,
+            flags: MessageFlags.Ephemeral
+          });
+        }
+
+        if (bannerOpt && !bannerOpt.trim().startsWith("{") && !isValidHttpUrl(bannerOpt)) {
+          return interaction.reply({
+            content: `${CUSTOM_EMOJI.crossAnim} Banner must be a valid \`http://\`/\`https://\` URL or a placeholder like \`{server_banner}\` or \`{user_avatar}\`.`,
+            flags: MessageFlags.Ephemeral
+          });
+        }
+
+        embedsMap[eventKey] = {
+          ...current,
+          enabled: enabledOpt,
+          title: titleOpt !== null ? titleOpt : current.title,
+          description: descOpt !== null ? descOpt : current.description,
+          color: colorOpt !== null ? colorOpt : current.color,
+          thumbnail: thumbOpt !== null ? thumbOpt.trim() : current.thumbnail,
+          banner: bannerOpt !== null ? bannerOpt.trim() : current.banner,
+          footer: footerOpt !== null ? footerOpt : current.footer,
+          content: contentOpt !== null ? contentOpt : current.content,
+          timestamp: true
+        };
+
+        saveServerConfigs();
+
+        return interaction.reply({
+          content: `${CUSTOM_EMOJI.checkAnim} Saved **${eventKey.toUpperCase()}** embed settings (**${enabledOpt ? "ENABLED" : "DISABLED"}**). Use \`/embedbuilder preview event:${eventKey}\` to inspect it.`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (sub === "clear") {
+        embedsMap[eventKey] = getDefaultEmbedConfig();
+        saveServerConfigs();
+        return interaction.reply({
+          content: `${CUSTOM_EMOJI.pinUnlock} Reset **${eventKey.toUpperCase()}** embed to default.`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (sub === "preview") {
+        const sampleCtx = {
+          member: interaction.member,
+          user: interaction.user,
+          guild: interaction.guild,
+          client: interaction.client,
+          level: 5,
+          xp: 120,
+          neededXp: 500,
+          globalLevel: 3,
+          globalXp: 80,
+          reward: "15,000 VEXAS"
+        };
+
+        const payload = buildCustomEventMessagePayload(interaction.guild, eventKey, sampleCtx, () => ({
+          content: `${CUSTOM_EMOJI.noteAnim} **${eventKey.toUpperCase()}** is currently using its **default** configuration (custom embed not enabled).`
+        }));
+
+        return interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+      }
     }
      
 /* --- /MODULE POPUP / PANEL COMMAND --- */
@@ -6712,28 +7083,35 @@ client.on("guildMemberAdd", async (member) => {
 
   if (!welcomeChannel) return;
 
-  const formattedWelcome = formatTemplate(cfg.messages.welcome, { member, guild: member.guild });
-  const memberCount = member.guild.memberCount;
+  const welcomePayload = buildCustomEventMessagePayload(
+    member.guild,
+    "welcome",
+    { member, user: member.user, guild: member.guild, client },
+    () => {
+      const formattedWelcome = formatTemplate(cfg.messages.welcome, { member, guild: member.guild });
+      const embed = new EmbedBuilder()
+        .setColor(0x8600FF)
+        .setAuthor({
+          name: member.user.username,
+          iconURL: member.user.displayAvatarURL()
+        })
+        .setTitle(`🎉 Welcome to ${member.guild.name}!`)
+        .setDescription(
+          `${formattedWelcome}\n\n` +
+          `✨ We hope you enjoy your stay!`
+        )
+        .setThumbnail(member.user.displayAvatarURL({ dynamic: true }))
+        .setImage(BANNER)
+        .setFooter({
+          text: `You are our #${member.guild.memberCount} member!`
+        })
+        .setTimestamp();
 
-  const embed = new EmbedBuilder()
-    .setColor(0x8600FF)
-    .setAuthor({
-      name: member.user.username,
-      iconURL: member.user.displayAvatarURL()
-    })
-    .setTitle(`🎉 Welcome to ${member.guild.name}!`)
-    .setDescription(
-      `${formattedWelcome}\n\n` +
-      `✨ We hope you enjoy your stay!`
-    )
-    .setThumbnail(member.user.displayAvatarURL({ dynamic: true }))
-    .setImage(BANNER)
-    .setFooter({
-      text: `You are our #${memberCount} member!`
-    })
-    .setTimestamp();
+      return { content: `${member}`, embeds: [embed] };
+    }
+  );
 
-  welcomeChannel.send({ content: `${member}`, embeds: [embed] }).catch(() => {});
+  await welcomeChannel.send(welcomePayload).catch(() => {});
 });
 
    
@@ -6802,28 +7180,36 @@ client.on("guildMemberRemove", async (member) => {
 
   if (!goodbyeChannel) return;
 
-  const formattedGoodbye = formatTemplate(cfg.messages.goodbye, { member, guild: member.guild });
+  const goodbyePayload = buildCustomEventMessagePayload(
+    member.guild,
+    "goodbye",
+    { member, user: member.user, guild: member.guild, client },
+    () => {
+      const formattedGoodbye = formatTemplate(cfg.messages.goodbye, { member, guild: member.guild });
+      const embed = new EmbedBuilder()
+        .setColor(0xED4245)
+        .setAuthor({
+          name: member.user?.username || member.displayName,
+          iconURL: member.user?.displayAvatarURL({ dynamic: true })
+        })
+        .setTitle(`👋 Goodbye from ${member.guild.name}`)
+        .setDescription(
+          `${formattedGoodbye}\n\n` +
+          "💔 We're sad to see you go\n" +
+          "🌍 You're always welcome back!"
+        )
+        .setThumbnail(member.user?.displayAvatarURL({ dynamic: true }))
+        .setImage(BANNER)
+        .setFooter({
+          text: `We now have ${member.guild.memberCount} members...`
+        })
+        .setTimestamp();
 
-  const embed = new EmbedBuilder()
-    .setColor(0xED4245)
-    .setAuthor({
-      name: member.user?.username || member.displayName,
-      iconURL: member.user?.displayAvatarURL({ dynamic: true })
-    })
-    .setTitle(`👋 Goodbye from ${member.guild.name}`)
-    .setDescription(
-      `${formattedGoodbye}\n\n` +
-      "💔 We're sad to see you go\n" +
-      "🌍 You're always welcome back!"
-    )
-    .setThumbnail(member.user?.displayAvatarURL({ dynamic: true }))
-    .setImage(BANNER)
-    .setFooter({
-      text: `We now have ${member.guild.memberCount} members...`
-    })
-    .setTimestamp();
+      return { embeds: [embed] };
+    }
+  );
 
-  goodbyeChannel.send({ embeds: [embed] }).catch(() => {});
+  await goodbyeChannel.send(goodbyePayload).catch(() => {});
 });
 
 /* =========================
@@ -6840,24 +7226,32 @@ client.on("guildMemberUpdate", async (oldMember, newMember) => {
 
     if (!channel) return;
 
-    const formattedBoost = formatTemplate(cfg.messages.boost, { member: newMember, guild: newMember.guild });
+    const boostPayload = buildCustomEventMessagePayload(
+      newMember.guild,
+      "boost",
+      { member: newMember, user: newMember.user, guild: newMember.guild, client },
+      () => {
+        const formattedBoost = formatTemplate(cfg.messages.boost, { member: newMember, guild: newMember.guild });
+        const embed = new EmbedBuilder()
+          .setColor(0xFF73FA)
+          .setTitle("🚀 New Server Boost!")
+          .setDescription(
+            `${formattedBoost}\n\n` +
+            `Your support helps us improve **${newMember.guild.name}**, unlock new perks, and keep the community growing stronger every day.\n\n` +
+            `✨ We truly appreciate your support and generosity!`
+          )
+          .setThumbnail(newMember.user.displayAvatarURL({ dynamic: true }))
+          .setImage(BANNER)
+          .setFooter({
+            text: `${newMember.guild.name} Booster System`
+          })
+          .setTimestamp();
 
-    const embed = new EmbedBuilder()
-      .setColor(0xFF73FA)
-      .setTitle("🚀 New Server Boost!")
-      .setDescription(
-        `${formattedBoost}\n\n` +
-        `Your support helps us improve **${newMember.guild.name}**, unlock new perks, and keep the community growing stronger every day.\n\n` +
-        `✨ We truly appreciate your support and generosity!`
-      )
-      .setThumbnail(newMember.user.displayAvatarURL({ dynamic: true }))
-      .setImage(BANNER)
-      .setFooter({
-        text: `${newMember.guild.name} Booster System`
-      })
-      .setTimestamp();
+        return { content: `🎉 ${newMember} just boosted the server!`, embeds: [embed] };
+      }
+    );
 
-    channel.send({ content: `🎉 ${newMember} just boosted the server!`, embeds: [embed] }).catch(() => {});
+    await channel.send(boostPayload).catch(() => {});
   }
 });
 
