@@ -175,6 +175,16 @@ const DEFAULT_GUILD_CONFIG = {
    autoRoles: [],
 };
 
+function ensureStaffConfig(cfg) {
+  if (!cfg.staff) {
+    cfg.staff = { users: {}, roleLinks: {} };
+  } else {
+    cfg.staff.users = cfg.staff.users || {};
+    cfg.staff.roleLinks = cfg.staff.roleLinks || {};
+  }
+  return cfg.staff;
+}
+
 function getGuildConfig(guildId) {
   if (!guildId) return DEFAULT_GUILD_CONFIG;
   if (!serverConfigs[guildId]) {
