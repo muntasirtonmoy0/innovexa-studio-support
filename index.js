@@ -171,7 +171,8 @@ const DEFAULT_GUILD_CONFIG = {
   security: {
     pinSalt: null,
     pinHash: null
-  }
+  },
+   autoRoles: [],
 };
 
 function getGuildConfig(guildId) {
@@ -180,6 +181,7 @@ function getGuildConfig(guildId) {
     serverConfigs[guildId] = JSON.parse(JSON.stringify(DEFAULT_GUILD_CONFIG));
     serverConfigs[guildId].autoResponders = [];
     serverConfigs[guildId].autoReactors = [];
+    serverConfigs[guildId].autoRoles = [];
     saveServerConfigs();
   } else {
     const oldAudit = serverConfigs[guildId].channels?.audit || null;
@@ -216,7 +218,8 @@ function getGuildConfig(guildId) {
         pinHash: serverConfigs[guildId].security?.pinHash || null
       },
       autoResponders: Array.isArray(serverConfigs[guildId].autoResponders) ? serverConfigs[guildId].autoResponders : [],
-      autoReactors: Array.isArray(serverConfigs[guildId].autoReactors) ? serverConfigs[guildId].autoReactors : []
+      autoReactors: Array.isArray(serverConfigs[guildId].autoReactors) ? serverConfigs[guildId].autoReactors : [],
+      autoRoles: Array.isArray(serverConfigs[guildId].autoRoles) ? serverConfigs[guildId].autoRoles : []
     };
   }
   return serverConfigs[guildId];
@@ -258,7 +261,8 @@ const MODULE_CATALOG = {
   boost_auto_msg: { label: "Boost Auto Msg", group: "Automated Messages & Logs", desc: "Automatically sends a boost thank-you message when someone boosts." },
   welcome_auto_msg: { label: "Welcome Auto Msg", group: "Automated Messages & Logs", desc: "Automatically sends a welcome message when a new member joins." },
   goodbye_auto_msg: { label: "Goodbye Auto Msg", group: "Automated Messages & Logs", desc: "Automatically sends a goodbye message when a member leaves." },
-  level_auto_msg: { label: "Level Auto Msg", group: "Automated Messages & Logs", desc: "Automatically announces level-ups when members gain XP." }
+  level_auto_msg: { label: "Level Auto Msg", group: "Automated Messages & Logs", desc: "Automatically announces level-ups when members gain XP." },
+  auto_role: { label: "Auto Role", group: "Automated Messages & Logs", desc: "Automatically assigns configured join role(s) when a new member joins." }
 };
 
 function getDefaultModules() {
@@ -2387,6 +2391,41 @@ const commands = [
         .setDescription("Current PIN (required if changing an existing PIN)")
         .setRequired(false)
     ),
+
+  new SlashCommandBuilder()
+    .setName("autorole")
+    .setDescription("Manage automatic roles assigned when a member joins (Admin Only)")
+    .addSubcommand(sub =>
+      sub.setName("add")
+        .setDescription("Add a role to automatically give new members on join")
+        .addRoleOption(o =>
+          o.setName("role")
+            .setDescription("Role to assign automatically on join")
+            .setRequired(true)
+        )
+        .addBooleanOption(o =>
+          o.setName("include_bots")
+            .setDescription("Also assign this role to bots when they join? (default: false)")
+            .setRequired(false)
+        )
+    )
+    .addSubcommand(sub =>
+      sub.setName("remove")
+        .setDescription("Remove a role from auto-join assignment")
+        .addRoleOption(o =>
+          o.setName("role")
+            .setDescription("Role to remove")
+            .setRequired(true)
+        )
+    )
+    .addSubcommand(sub =>
+      sub.setName("list")
+        .setDescription("View all active auto-join roles in this server")
+    )
+    .addSubcommand(sub =>
+      sub.setName("clear")
+        .setDescription("Remove all auto-join roles in this server")
+    ),
    
   new SlashCommandBuilder()
     .setName("embed")
@@ -3995,6 +4034,123 @@ client.on("interactionCreate", async (interaction) => {
         content: "❌ You don't have permission to do this.",
         ephemeral: true
       });
+    }
+
+     /* --- /AUTOROLE (PER-SERVER AUTO JOIN ROLE) --- */
+    if (commandName === "autorole") {
+      if (!isGuildAdmin(member)) return noPerm();
+      const sub = interaction.options.getSubcommand();
+      const cfg = getGuildConfig(interaction.guildId);
+
+      if (sub !== "list" && !(await requireOwnerAuth(interaction))) return;
+
+      if (sub === "add") {
+        const role = interaction.options.getRole("role");
+        const includeBots = interaction.options.getBoolean("include_bots") ?? false;
+
+        if (role.managed || role.id === interaction.guild.id) {
+          return interaction.reply({
+            content: `${CUSTOM_EMOJI.crossAnim} You cannot use \`@everyone\` or an integration/bot-managed role as an autorole.`,
+            flags: MessageFlags.Ephemeral
+          });
+        }
+
+        const botMember = interaction.guild.members.me;
+        if (botMember && role.position >= botMember.roles.highest.position) {
+          return interaction.reply({
+            content: `${CUSTOM_EMOJI.warningAnim} My highest role must be **above** ${role} in **Server Settings → Roles** so I can assign it.`,
+            flags: MessageFlags.Ephemeral
+          });
+        }
+
+        const existingIdx = cfg.autoRoles.findIndex(r => r.roleId === role.id);
+        if (existingIdx !== -1) {
+          cfg.autoRoles[existingIdx] = { roleId: role.id, includeBots };
+        } else {
+          cfg.autoRoles.push({ roleId: role.id, includeBots });
+        }
+        saveServerConfigs();
+
+        await sendModLog(
+          interaction.guild,
+          new EmbedBuilder()
+            .setColor(0x00A8FC)
+            .setTitle(`${CUSTOM_EMOJI.settings} Moderation Log — AutoRole Added`)
+            .setDescription(
+              `${CUSTOM_EMOJI.arrow13} **Moderator:** ${interaction.user}\n` +
+              `${CUSTOM_EMOJI.arrow13} **Role:** ${role} (\`${role.id}\`)\n` +
+              `${CUSTOM_EMOJI.arrow13} **Include Bots:** \`${includeBots ? "Yes" : "No"}\``
+            )
+            .setTimestamp()
+        );
+
+        return interaction.reply({
+          content: `${CUSTOM_EMOJI.checkAnim} **AutoRole Added!** New ${includeBots ? "members & bots" : "members"} will automatically receive ${role} upon joining.`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (sub === "remove") {
+        const role = interaction.options.getRole("role");
+        const before = cfg.autoRoles.length;
+        cfg.autoRoles = cfg.autoRoles.filter(r => r.roleId !== role.id);
+
+        if (cfg.autoRoles.length === before) {
+          return interaction.reply({
+            content: `${CUSTOM_EMOJI.crossAnim} ${role} is not in this server's AutoRole list.`,
+            flags: MessageFlags.Ephemeral
+          });
+        }
+
+        saveServerConfigs();
+
+        await sendModLog(
+          interaction.guild,
+          new EmbedBuilder()
+            .setColor(0x00A8FC)
+            .setTitle(`${CUSTOM_EMOJI.settings} Moderation Log — AutoRole Removed`)
+            .setDescription(
+              `${CUSTOM_EMOJI.arrow13} **Moderator:** ${interaction.user}\n` +
+              `${CUSTOM_EMOJI.arrow13} **Role:** ${role} (\`${role.id}\`)`
+            )
+            .setTimestamp()
+        );
+
+        return interaction.reply({
+          content: `🗑️ Removed ${role} from **${interaction.guild.name}**'s AutoRole list.`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (sub === "clear") {
+        cfg.autoRoles = [];
+        saveServerConfigs();
+        return interaction.reply({
+          content: `${CUSTOM_EMOJI.pinUnlock} Cleared all AutoRoles in **${interaction.guild.name}**.`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (sub === "list") {
+        if (!cfg.autoRoles.length) {
+          return interaction.reply({
+            content: "📭 No AutoRoles configured in this server yet. Add one with `/autorole add role:@Role`.",
+            flags: MessageFlags.Ephemeral
+          });
+        }
+
+        const lines = cfg.autoRoles.map((entry, i) =>
+          `**${i + 1}.** <@&${entry.roleId}> • Applies to: **${entry.includeBots ? "Members & Bots" : "Members Only"}**`
+        ).join("\n");
+
+        const embed = new EmbedBuilder()
+          .setColor(0x00A8FC)
+          .setTitle(`${CUSTOM_EMOJI.settings} ${interaction.guild.name} • AutoRoles`)
+          .setDescription(lines)
+          .setTimestamp();
+
+        return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+      }
     }
 
 /* --- /TEST COMMAND (SIMULATE LEVEL, WELCOME, GOODBYE, BOOST, OR ALL) --- */
@@ -7580,6 +7736,20 @@ if (interaction.customId === "module_toggle_mode") {
 ========================= */
 client.on("guildMemberAdd", async (member) => {
   const cfg = getGuildConfig(member.guild.id);
+
+  if (isModuleEnabled(member.guild.id, "auto_role") && Array.isArray(cfg.autoRoles) && cfg.autoRoles.length > 0) {
+    const botMember = member.guild.members.me;
+    const rolesToAdd = cfg.autoRoles
+      .filter(entry => entry && entry.roleId && (!member.user.bot || entry.includeBots))
+      .map(entry => member.guild.roles.cache.get(entry.roleId))
+      .filter(role => role && !role.managed && (!botMember || role.position < botMember.roles.highest.position));
+
+    if (rolesToAdd.length > 0) {
+      await member.roles.add(rolesToAdd, "[AutoRole] Automatic role on join").catch((err) => {
+        console.error(`[AUTOROLE] Failed to assign roles to ${member.user.tag} in ${member.guild.name}:`, err.message);
+      });
+    }
+  }
 
   // 1. Invite Tracking
   if (isModuleEnabled(member.guild.id, "invite_tracker")) {
