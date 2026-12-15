@@ -74,6 +74,7 @@ const {
   AttachmentBuilder,
   AuditLogEvent,
   MessageFlags,
+  ActivityType,
   REST,
   Routes,
   SlashCommandBuilder
@@ -146,13 +147,22 @@ const DEFAULT_GUILD_CONFIG = {
     invite: INVITE_LOG_CHANNEL_ID || null,
     ticket: TICKET_LOG_CHANNEL_ID || null,
     jtc: JOIN_TO_CREATE_CHANNEL_ID || null,
-    audit: AUDIT_LOG_CHANNEL_ID || null,
+    msglog: AUDIT_LOG_CHANNEL_ID || null, // Message Delete & Edit logs ONLY
+    modlog: AUDIT_LOG_CHANNEL_ID || null, // Moderation, AutoMod, Anti-Spam, Anti-Link, Anti-Nuke & BadWord logs
     antinuke: ANTI_NUKE_LOG_CHANNEL_ID || null
   },
   messages: {
     welcome: "🎉 Welcome {user} to **{server}**! You are member **#{memberCount}**.",
     goodbye: "👋 Goodbye **{username}**, thanks for spending time in **{server}**!",
     boost: "🚀 Thank you {user} for boosting **{server}**!"
+  },
+  automod: {
+    badWords: { warn: [], mute: [], ban: [] },
+    durations: {
+      ban: "perm",  // "perm" or duration e.g. "7d", "24h"
+      mute: "2h",   // duration e.g. "30m", "2h", "1d"
+      spam: "10m"   // spam mute duration e.g. "5m", "10m", "1h"
+    }
   },
   staff: {
     users: {},
@@ -164,16 +174,6 @@ const DEFAULT_GUILD_CONFIG = {
   }
 };
 
-function ensureStaffConfig(cfg) {
-  if (!cfg.staff) {
-    cfg.staff = { users: {}, roleLinks: {} };
-  } else {
-    cfg.staff.users = cfg.staff.users || {};
-    cfg.staff.roleLinks = cfg.staff.roleLinks || {};
-  }
-  return cfg.staff;
-}
-
 function getGuildConfig(guildId) {
   if (!guildId) return DEFAULT_GUILD_CONFIG;
   if (!serverConfigs[guildId]) {
@@ -182,10 +182,31 @@ function getGuildConfig(guildId) {
     serverConfigs[guildId].autoReactors = [];
     saveServerConfigs();
   } else {
+    const oldAudit = serverConfigs[guildId].channels?.audit || null;
+    const mergedChannels = {
+      ...DEFAULT_GUILD_CONFIG.channels,
+      ...(serverConfigs[guildId].channels || {})
+    };
+    if (!mergedChannels.msglog && oldAudit) mergedChannels.msglog = oldAudit;
+    if (!mergedChannels.modlog && oldAudit) mergedChannels.modlog = oldAudit;
+
+    const existingAutoMod = serverConfigs[guildId].automod || {};
     serverConfigs[guildId] = {
       ...serverConfigs[guildId],
-      channels: { ...DEFAULT_GUILD_CONFIG.channels, ...(serverConfigs[guildId].channels || {}) },
+      channels: mergedChannels,
       messages: { ...DEFAULT_GUILD_CONFIG.messages, ...(serverConfigs[guildId].messages || {}) },
+      automod: {
+        badWords: {
+          warn: Array.isArray(existingAutoMod.badWords?.warn) ? existingAutoMod.badWords.warn : [],
+          mute: Array.isArray(existingAutoMod.badWords?.mute) ? existingAutoMod.badWords.mute : [],
+          ban: Array.isArray(existingAutoMod.badWords?.ban) ? existingAutoMod.badWords.ban : []
+        },
+        durations: {
+          ban: existingAutoMod.durations?.ban || "perm",
+          mute: existingAutoMod.durations?.mute || "2h",
+          spam: existingAutoMod.durations?.spam || "10m"
+        }
+      },
       staff: {
         users: { ...(serverConfigs[guildId].staff?.users || {}) },
         roleLinks: { ...(serverConfigs[guildId].staff?.roleLinks || {}) }
@@ -203,6 +224,16 @@ function getGuildConfig(guildId) {
 
 function saveServerConfigs() {
   fs.writeFileSync("./server_configs.json", JSON.stringify(serverConfigs, null, 2));
+}
+
+async function sendModLog(guild, embed, content = null) {
+  if (!guild) return;
+  const cfg = getGuildConfig(guild.id);
+  const logId = cfg.channels.modlog || cfg.channels.antinuke;
+  if (!logId) return;
+  const ch = guild.channels.cache.get(logId) || await guild.channels.fetch(logId).catch(() => null);
+  if (!ch || !ch.isTextBased()) return;
+  await ch.send({ ...(content ? { content } : {}), embeds: [embed] }).catch(() => {});
 }
 
 /* =========================================================
@@ -965,18 +996,22 @@ async function punishNukeActors(guild, triggerUser, actionName, count) {
     results.push(`• ${actor} (\`${actor.id}\`${actor.bot ? " • BOT" : ""}) → **${actionTaken}**`);
   }
 
+  if (results.length === 0) return;
+
+  const embed = new EmbedBuilder()
+    .setColor(0xFF0000)
+    .setTitle("🚨 Anti-Nuke Enforcement Report")
+    .setDescription(
+      `**Event:** ${actionName} (\`${count}\` within 10s)\n` +
+      `**Punished Accounts (Trigger & Bot):**\n${results.join("\n")}`
+    )
+    .setTimestamp();
+
   const updateChannel = getModuleUpdateChannel(guild, "antinuke");
-  if (updateChannel && results.length > 0) {
-    const embed = new EmbedBuilder()
-      .setColor(0xFF0000)
-      .setTitle("🚨 Anti-Nuke Enforcement Report")
-      .setDescription(
-        `**Event:** ${actionName} (\`${count}\` within 10s)\n` +
-        `**Punished Accounts (Trigger & Bot):**\n${results.join("\n")}`
-      )
-      .setTimestamp();
+  if (updateChannel) {
     await updateChannel.send({ content: `<@${guild.ownerId}>`, embeds: [embed] }).catch(() => {});
   }
+  await sendModLog(guild, embed, `<@${guild.ownerId}>`);
 }
 
 /* =========================
@@ -2321,6 +2356,20 @@ const client = new Client({
 
 const inviteCache = new Map();
 
+function updateServerCountPresence() {
+  if (!client.user) return;
+  const count = client.guilds.cache.size;
+  client.user.setPresence({
+    activities: [
+      {
+        name: `managing ${count} ${count === 1 ? "server" : "servers"}`,
+        type: ActivityType.Playing
+      }
+    ],
+    status: "online"
+  });
+}
+
 /* =========================
    SLASH COMMAND DEFINITIONS (GLOBAL)
 ========================= */
@@ -2340,11 +2389,11 @@ const commands = [
     ),
    
   new SlashCommandBuilder()
-    .setName("embedbuilder")
-    .setDescription("Mimu-like custom embed builder for Level, Welcome, Goodbye & Boost (Admin Only)")
+    .setName("embed")
+    .setDescription("Mimu-like custom embed builder & editor for Level, Welcome, Goodbye & Boost (Admin Only)")
     .addSubcommand(sub =>
       sub.setName("set")
-        .setDescription("Configure or update a custom event embed")
+        .setDescription("Create or partially update a custom event embed (only provided fields change)")
         .addStringOption(o =>
           o.setName("event")
             .setDescription("Target event")
@@ -2358,17 +2407,17 @@ const commands = [
         )
         .addBooleanOption(o =>
           o.setName("enabled")
-            .setDescription("Enable or disable this custom embed")
-            .setRequired(true)
+            .setDescription("Enable or disable this custom embed (optional — keeps current state if omitted)")
+            .setRequired(false)
         )
         .addStringOption(o =>
           o.setName("title")
-            .setDescription("Embed title (supports variables)")
+            .setDescription("Embed title (supports variables; pass 'none' to remove)")
             .setRequired(false)
         )
         .addStringOption(o =>
           o.setName("description")
-            .setDescription("Embed description (supports variables)")
+            .setDescription("Embed description (supports variables; pass 'none' to remove)")
             .setRequired(false)
         )
         .addStringOption(o =>
@@ -2378,23 +2427,93 @@ const commands = [
         )
         .addStringOption(o =>
           o.setName("thumbnail")
-            .setDescription("{server_thumbnail}, {server_icon}, {user_avatar}, {bot_avatar}, or https://... URL")
+            .setDescription("{server_thumbnail}, {server_icon}, {user_avatar}, {bot_avatar}, URL, or 'none'")
             .setRequired(false)
         )
         .addStringOption(o =>
           o.setName("banner")
-            .setDescription("Custom banner link (https://...) or {server_banner} / {user_avatar}")
+            .setDescription("Custom banner link (https://...), {server_banner}, {user_avatar}, or 'none'")
             .setRequired(false)
         )
         .addStringOption(o =>
           o.setName("footer")
-            .setDescription("Embed footer text (supports variables)")
+            .setDescription("Embed footer text (supports variables; pass 'none' to remove)")
             .setRequired(false)
         )
         .addStringOption(o =>
           o.setName("content")
-            .setDescription("Optional message text above embed (supports variables)")
+            .setDescription("Optional message text above embed (supports variables; pass 'none' to remove)")
             .setRequired(false)
+        )
+    )
+    .addSubcommand(sub =>
+      sub.setName("edit")
+        .setDescription("Edit specific fields of an existing event embed without starting over")
+        .addStringOption(o =>
+          o.setName("event")
+            .setDescription("Target event to edit")
+            .setRequired(true)
+            .addChoices(
+              { name: "Level Up", value: "level" },
+              { name: "Welcome", value: "welcome" },
+              { name: "Goodbye", value: "goodbye" },
+              { name: "Boost", value: "boost" }
+            )
+        )
+        .addBooleanOption(o =>
+          o.setName("enabled")
+            .setDescription("Turn this custom embed on or off")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("title")
+            .setDescription("New title (keeps existing if omitted; pass 'none' to remove)")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("description")
+            .setDescription("New description (keeps existing if omitted; pass 'none' to remove)")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("color")
+            .setDescription("New hex color e.g. #00A8FC (keeps existing if omitted)")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("thumbnail")
+            .setDescription("New thumbnail URL or {server_thumbnail}/{user_avatar} (pass 'none' to remove)")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("banner")
+            .setDescription("New banner URL or {server_banner} (pass 'none' to remove)")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("footer")
+            .setDescription("New footer text (keeps existing if omitted; pass 'none' to remove)")
+            .setRequired(false)
+        )
+        .addStringOption(o =>
+          o.setName("content")
+            .setDescription("New message text above embed (keeps existing if omitted; pass 'none' to remove)")
+            .setRequired(false)
+        )
+    )
+    .addSubcommand(sub =>
+      sub.setName("view")
+        .setDescription("Inspect the raw saved configuration & placeholders of an event embed")
+        .addStringOption(o =>
+          o.setName("event")
+            .setDescription("Target event")
+            .setRequired(true)
+            .addChoices(
+              { name: "Level Up", value: "level" },
+              { name: "Welcome", value: "welcome" },
+              { name: "Goodbye", value: "goodbye" },
+              { name: "Boost", value: "boost" }
+            )
         )
     )
     .addSubcommand(sub =>
@@ -2431,7 +2550,7 @@ const commands = [
       sub.setName("variables")
         .setDescription("View all available variables for the embed builder")
     ),
-
+   
   new SlashCommandBuilder()
     .setName("test")
     .setDescription("Simulate Level Up, Welcome, Goodbye, Boost, or All event messages (Admin Only)")
@@ -2586,7 +2705,8 @@ const commands = [
           { name: "Invite Log", value: "invite" },
           { name: "Ticket Log", value: "ticket" },
           { name: "Join-to-Create VC", value: "jtc" },
-          { name: "Audit Log", value: "audit" },
+          { name: "Message Log (Edits & Deletes)", value: "msglog" },
+          { name: "Moderation Log (AutoMod, Anti-Nuke, Bans/Mutes/Warns)", value: "modlog" },
           { name: "Anti-Nuke Log", value: "antinuke" }
         )
     )
@@ -2617,10 +2737,10 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("badword")
-    .setDescription("Manage tiered AutoMod bad words in bad_words.json (Admin Only)")
+    .setDescription("Manage per-server AutoMod bad words & punishment durations (Admin Only)")
     .addSubcommand(sub =>
       sub.setName("add")
-        .setDescription("Add a word/phrase to warn, mute, or ban")
+        .setDescription("Add a word/phrase to this server's warn, mute, or ban list")
         .addStringOption(o =>
           o.setName("tier")
             .setDescription("Punishment tier")
@@ -2633,13 +2753,13 @@ const commands = [
         )
         .addStringOption(o =>
           o.setName("word")
-            .setDescription("Word or phrase to block")
+            .setDescription("Word or phrase to block in this server")
             .setRequired(true)
         )
     )
     .addSubcommand(sub =>
       sub.setName("remove")
-        .setDescription("Remove a word/phrase from a tier")
+        .setDescription("Remove a word/phrase from this server's list")
         .addStringOption(o =>
           o.setName("tier")
             .setDescription("Punishment tier")
@@ -2657,8 +2777,27 @@ const commands = [
         )
     )
     .addSubcommand(sub =>
+      sub.setName("punishment")
+        .setDescription("Set punishment duration for AutoMod Ban, AutoMod Mute, or Anti-Spam Mute")
+        .addStringOption(o =>
+          o.setName("type")
+            .setDescription("Which automated punishment duration to set")
+            .setRequired(true)
+            .addChoices(
+              { name: "AutoMod Ban (perm or e.g. 1d, 7d)", value: "ban" },
+              { name: "AutoMod Mute (e.g. 30m, 2h, 1d)", value: "mute" },
+              { name: "Anti-Spam Mute (e.g. 5m, 10m, 1h)", value: "spam" }
+            )
+        )
+        .addStringOption(o =>
+          o.setName("duration")
+            .setDescription("Use 'perm' (for ban) or a duration like 10m, 2h, 7d")
+            .setRequired(true)
+        )
+    )
+    .addSubcommand(sub =>
       sub.setName("list")
-        .setDescription("View configured bad words by tier")
+        .setDescription("View this server's configured bad words & punishment durations")
         .addStringOption(o =>
           o.setName("tier")
             .setDescription("Punishment tier (optional)")
@@ -3092,6 +3231,8 @@ new SlashCommandBuilder()
 client.once("ready", async () => {
   console.log(`${client.user.tag} is online across ${client.guilds.cache.size} server(s)!`);
 
+   updateServerCountPresence();
+   
   // Register Global Slash Commands for All Servers
   const rest = new REST({ version: "10" }).setToken(client.token || process.env.DISCORD_TOKEN);
   try {
@@ -3119,9 +3260,6 @@ client.once("ready", async () => {
     inviteCache.set(guild.id, cache);
   });
 
-  /* =========================
-     BACKGROUND GIVEAWAY CHECKER
-  ========================= */
   /* =========================
      BACKGROUND GIVEAWAY CHECKER
   ========================= */
@@ -3215,6 +3353,7 @@ client.on("messageReactionRemove", async (reaction, user) => {
 
 // Cache invites & init config when added to a new server
 client.on("guildCreate", async (guild) => {
+  updateServerCountPresence();
   getGuildConfig(guild.id);
   const guildInvites = await guild.invites.fetch().catch(() => {});
   if (!guildInvites) return;
@@ -3222,6 +3361,10 @@ client.on("guildCreate", async (guild) => {
   const cache = new Map();
   guildInvites.forEach((inv) => cache.set(inv.code, inv.uses));
   inviteCache.set(guild.id, cache);
+});
+
+client.on("guildDelete", () => {
+  updateServerCountPresence();
 });
 
 /* =========================
@@ -3290,20 +3433,6 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
       const target = message.mentions.users.first() || message.author;
       return message.reply({ embeds: [buildStashEmbed(target, message.guild.id)] });
     }
-
-    if (cmd === "sell") {
-      const firstArg = args[0] || "";
-      if (firstArg.toLowerCase() === "all" || firstArg.toLowerCase() === "zoo") {
-        const res = sellZooOrDino(message.author.id, "all");
-        return message.reply({ content: res.text });
-      }
-      const qtyCandidate = args[args.length - 1];
-      const hasTrailingQty = /^\d+$/.test(qtyCandidate || "") && args.length >= 2;
-      const dinoName = hasTrailingQty ? args.slice(0, -1).join(" ") : args.join(" ");
-      const qty = hasTrailingQty ? qtyCandidate : "1";
-      const res = sellZooOrDino(message.author.id, dinoName, qty);
-      return message.reply({ content: res.text });
-    }
      
     if (cmd === "sell") {
       const firstArg = args[0] || "";
@@ -3322,8 +3451,22 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
     if (cmd === "give") {
       const recipient = message.mentions.users.first();
       const amtArg = args.find(a => /^\d+$/.test(a));
-      const res = executeGiveCurrency(message.author, recipient, amtArg ? parseInt(amtArg, 10) : 0);
-      return message.reply({ content: res.text });
+      const amt = amtArg ? parseInt(amtArg, 10) : 0;
+      const res = executeGiveCurrency(message.author, recipient, amt);
+      if (!res.ok) return message.reply({ content: res.text });
+
+      const isFounder = BOT_FOUNDER_IDS.has(message.author.id);
+      const giveEmbed = new EmbedBuilder()
+        .setColor(0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.moneyAnim} ${isFounder ? "Founder VEXA Grant" : "VEXA Transfer"}`)
+        .setDescription(
+          `${CUSTOM_EMOJI.arrow13} **From:** ${message.author}\n` +
+          `${CUSTOM_EMOJI.arrow13} **To:** ${recipient}\n` +
+          `${CUSTOM_EMOJI.arrow13} **Amount:** **${formatVexa(amt)}**\n` +
+          `${CUSTOM_EMOJI.checkAnim} **${isFounder ? "Recipient Balance" : "Your Remaining Balance"}:** **${formatVexa(isFounder ? getEconomyUser(recipient.id).balance : getEconomyUser(message.author.id).balance)}**`
+        )
+        .setTimestamp();
+      return message.reply({ embeds: [giveEmbed] });
     }
      
     if (cmd === "hunt" || cmd === "h") {
@@ -3543,16 +3686,20 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
     if (recent.length >= 6) {
       spamTracker.set(spamKey, []);
       await message.delete().catch(() => {});
+
+      const spamDurStr = cfg.automod?.durations?.spam || "10m";
+      const spamDurMs = Math.min(28 * 24 * 3600000, Math.max(10000, ms(spamDurStr) || 10 * 60 * 1000));
+
       if (isModuleEnabled(message.guild.id, "auto_mute")) {
-        await member?.timeout(10 * 60 * 1000, "[Module] Anti-Spam burst detected").catch(() => {});
+        await member?.timeout(spamDurMs, `[Module] Anti-Spam burst (${spamDurStr})`).catch(() => {});
       }
 
       const TWO_MINUTES_MS = 2 * 60 * 1000;
-      const reasonText = "Rapid spam burst (6+ messages in 6 seconds)";
+      const reasonText = `Rapid spam burst (6+ messages in 6 seconds) • Duration: **${spamDurStr}**`;
 
       const chatEmbed = new EmbedBuilder()
         .setColor(0x00A8FC)
-        .setTitle(`${CUSTOM_EMOJI.warningAnim} 🔇 Anti-Spam Mute (10m)`)
+        .setTitle(`${CUSTOM_EMOJI.warningAnim} 🔇 Anti-Spam Mute (${spamDurStr})`)
         .setDescription(
           `${CUSTOM_EMOJI.arrow13} **User:** ${message.author}\n` +
           `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}\n\n` +
@@ -3566,36 +3713,29 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
       }).catch(() => null);
 
       if (chatNotice) {
-        setTimeout(() => {
-          chatNotice.delete().catch(() => {});
-        }, TWO_MINUTES_MS);
+        setTimeout(() => chatNotice.delete().catch(() => {}), TWO_MINUTES_MS);
       }
 
-      const logCh =
-        (cfg.channels.audit && message.guild.channels.cache.get(cfg.channels.audit)) ||
-        getModuleUpdateChannel(message.guild, "audit");
-      if (logCh) {
-        const logEmbed = new EmbedBuilder()
-          .setColor(0x00A8FC)
-          .setTitle(`${CUSTOM_EMOJI.chatModeration} 🔇 Anti-Spam Log`)
-          .setDescription(
-            `${CUSTOM_EMOJI.arrow13} **User:** ${message.author} (\`${message.author.id}\`)\n` +
-            `${CUSTOM_EMOJI.arrow13} **Channel:** ${message.channel} (\`${message.channel.id}\`)\n` +
-            `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}`
-          )
-          .setTimestamp();
-        await logCh.send({ embeds: [logEmbed] }).catch(() => {});
-      }
+      const logEmbed = new EmbedBuilder()
+        .setColor(0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.chatModeration} 🔇 Moderation Log — Anti-Spam Mute (${spamDurStr})`)
+        .setDescription(
+          `${CUSTOM_EMOJI.arrow13} **User:** ${message.author} (\`${message.author.id}\`)\n` +
+          `${CUSTOM_EMOJI.arrow13} **Channel:** ${message.channel} (\`${message.channel.id}\`)\n` +
+          `${CUSTOM_EMOJI.arrow13} **Duration:** \`${spamDurStr}\`\n` +
+          `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}`
+        )
+        .setTimestamp();
+      await sendModLog(message.guild, logEmbed);
       return;
     }
   }
 
-/* --- 4. AUTOMOD FILTERS (TIER 1, 2, 3 & INVITES) --- */
+  /* --- 4. PER-SERVER AUTOMOD FILTERS (TIER 1, 2, 3 & INVITES) --- */
   if (!bypass) {
     const TWO_MINUTES_MS = 2 * 60 * 1000;
-    const modLogChannel =
-      (cfg.channels.audit && message.guild.channels.cache.get(cfg.channels.audit)) ||
-      getModuleUpdateChannel(message.guild, "audit");
+    const serverWords = cfg.automod?.badWords || { warn: [], mute: [], ban: [] };
+    const durations = cfg.automod?.durations || { ban: "perm", mute: "2h", spam: "10m" };
 
     async function notifyAbuseAndLog({ actionLabel, defaultEmoji, reasonText, color }) {
       const channelEmbed = new EmbedBuilder()
@@ -3614,25 +3754,21 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
       }).catch(() => null);
 
       if (channelNotice) {
-        setTimeout(() => {
-          channelNotice.delete().catch(() => {});
-        }, TWO_MINUTES_MS);
+        setTimeout(() => channelNotice.delete().catch(() => {}), TWO_MINUTES_MS);
       }
 
-      if (modLogChannel) {
-        const logEmbed = new EmbedBuilder()
-          .setColor(color || 0x00A8FC)
-          .setTitle(`${CUSTOM_EMOJI.chatModeration} ${defaultEmoji} AutoMod Log — ${actionLabel}`)
-          .setDescription(
-            `${CUSTOM_EMOJI.arrow13} **User:** ${message.author} (\`${message.author.id}\`)\n` +
-            `${CUSTOM_EMOJI.arrow13} **Channel:** ${message.channel} (\`${message.channel.id}\`)\n` +
-            `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}\n` +
-            `${CUSTOM_EMOJI.chat} **Deleted Message:**\n\`\`\`\n${String(message.content || "*No text*").slice(0, 800)}\n\`\`\``
-          )
-          .setTimestamp();
+      const logEmbed = new EmbedBuilder()
+        .setColor(color || 0x00A8FC)
+        .setTitle(`${CUSTOM_EMOJI.chatModeration} ${defaultEmoji} Moderation Log — ${actionLabel}`)
+        .setDescription(
+          `${CUSTOM_EMOJI.arrow13} **User:** ${message.author} (\`${message.author.id}\`)\n` +
+          `${CUSTOM_EMOJI.arrow13} **Channel:** ${message.channel} (\`${message.channel.id}\`)\n` +
+          `${CUSTOM_EMOJI.arrow13} **Reason:** ${reasonText}\n` +
+          `${CUSTOM_EMOJI.chat} **Deleted Message:**\n\`\`\`\n${String(message.content || "*No text*").slice(0, 800)}\n\`\`\``
+        )
+        .setTimestamp();
 
-        await modLogChannel.send({ embeds: [logEmbed] }).catch(() => {});
-      }
+      await sendModLog(message.guild, logEmbed);
     }
 
     if (isModuleEnabled(message.guild.id, "anti_links") && DISCORD_INVITE_REGEX.test(message.content)) {
@@ -3650,13 +3786,35 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
       return;
     }
 
-    const banTerm = findMatchedTerm(message.content, badWordsDB.ban);
+    const banTerm = findMatchedTerm(message.content, serverWords.ban);
     if (banTerm && isModuleEnabled(message.guild.id, "auto_ban")) {
       await message.delete().catch(() => {});
-      const reason = `[AutoMod Tier 3] Prohibited term: "${banTerm}"`;
+      const banDurStr = durations.ban || "perm";
+      const isPerm = banDurStr.toLowerCase() === "perm" || banDurStr.toLowerCase() === "permanent";
+      const banDurMs = isPerm ? null : ms(banDurStr);
+      const reason = `[AutoMod Tier 3] Prohibited term: "${banTerm}" (${isPerm ? "Permanent" : banDurStr})`;
+
       await message.guild.members.ban(message.author.id, { reason }).catch(() => {});
+      if (!bans[message.author.id]) bans[message.author.id] = { history: [] };
+      bans[message.author.id].history.push({
+        action: isPerm ? "AutoMod Permanent Ban" : "AutoMod Temp Ban",
+        moderator: "AutoMod",
+        reason,
+        duration: isPerm ? "Permanent" : banDurStr,
+        date: Date.now()
+      });
+      saveBans();
+
+      if (!isPerm && banDurMs) {
+        const targetId = message.author.id;
+        const guildRef = message.guild;
+        setTimeout(async () => {
+          await guildRef.members.unban(targetId, "[AutoMod] Temporary ban expired").catch(() => {});
+        }, banDurMs);
+      }
+
       await notifyAbuseAndLog({
-        actionLabel: "Auto Ban",
+        actionLabel: isPerm ? "Auto Ban (Permanent)" : `Auto Ban (${banDurStr})`,
         defaultEmoji: "🔨",
         reasonText: reason,
         color: 0x00A8FC
@@ -3664,13 +3822,25 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
       return;
     }
 
-    const muteTerm = findMatchedTerm(message.content, badWordsDB.mute);
+    const muteTerm = findMatchedTerm(message.content, serverWords.mute);
     if (muteTerm && isModuleEnabled(message.guild.id, "auto_mute")) {
       await message.delete().catch(() => {});
-      const reason = `[AutoMod Tier 2] Prohibited term: "${muteTerm}"`;
-      await member?.timeout(2 * 3600000, reason).catch(() => {});
+      const muteDurStr = durations.mute || "2h";
+      const muteDurMs = Math.min(28 * 24 * 3600000, Math.max(10000, ms(muteDurStr) || 2 * 3600000));
+      const reason = `[AutoMod Tier 2] Prohibited term: "${muteTerm}" (${muteDurStr})`;
+
+      await member?.timeout(muteDurMs, reason).catch(() => {});
+      if (!mutes[message.author.id]) mutes[message.author.id] = { history: [] };
+      mutes[message.author.id].history.push({
+        action: `AutoMod Mute (${muteDurStr})`,
+        moderator: "AutoMod",
+        reason,
+        date: Date.now()
+      });
+      saveMutes();
+
       await notifyAbuseAndLog({
-        actionLabel: "Auto Mute (2h)",
+        actionLabel: `Auto Mute (${muteDurStr})`,
         defaultEmoji: "🔇",
         reasonText: reason,
         color: 0x00A8FC
@@ -3678,7 +3848,7 @@ const ecoPrefixCmds = new Set(["hunt", "h", "zoo", "z", "daily", "d", "quest", "
       return;
     }
 
-    const warnTerm = findMatchedTerm(message.content, badWordsDB.warn);
+    const warnTerm = findMatchedTerm(message.content, serverWords.warn);
     if (warnTerm && isModuleEnabled(message.guild.id, "auto_warning")) {
       await message.delete().catch(() => {});
       const reason = `[AutoMod Tier 1] Prohibited term: "${warnTerm}"`;
@@ -3992,7 +4162,7 @@ client.on("interactionCreate", async (interaction) => {
       return interaction.editReply({ embeds: [summaryEmbed] });
     }
      
-if (commandName === "embedbuilder") {
+if (commandName === "embed") {
       if (!isGuildAdmin(member)) return noPerm();
       const sub = interaction.options.getSubcommand();
 
@@ -4004,20 +4174,41 @@ if (commandName === "embedbuilder") {
             `${CUSTOM_EMOJI.arrow13} **User:** \`{user}\`, \`{username}\`, \`{displayname}\`, \`{tag}\`, \`{user_id}\`, \`{user_avatar}\`\n` +
             `${CUSTOM_EMOJI.arrow13} **Server:** \`{server}\`, \`{server_id}\`, \`{membercount}\`, \`{boosts}\`, \`{boost_tier}\`\n` +
             `${CUSTOM_EMOJI.arrow13} **Media:** \`{server_thumbnail}\`, \`{server_icon}\`, \`{server_banner}\`, \`{bot_avatar}\`, or any \`https://...\` link\n` +
-            `${CUSTOM_EMOJI.arrow13} **Leveling:** \`{level}\`, \`{xp}\`, \`{needed_xp}\`, \`{global_level}\`, \`{global_xp}\`, \`{reward}\``
+            `${CUSTOM_EMOJI.arrow13} **Leveling:** \`{level}\`, \`{xp}\`, \`{needed_xp}\`, \`{global_level}\`, \`{global_xp}\`, \`{reward}\`\n\n` +
+            `💡 *Tip: Use \`/embed edit\` or \`/embed set\` with only the fields you want to change—existing fields stay intact. Pass \`none\` to remove a field.*`
           )
           .setTimestamp();
         return interaction.reply({ embeds: [varEmbed], flags: MessageFlags.Ephemeral });
       }
 
-      if (sub !== "preview" && !(await requireOwnerAuth(interaction))) return;
+      if (sub !== "preview" && sub !== "view" && !(await requireOwnerAuth(interaction))) return;
 
       const eventKey = interaction.options.getString("event");
       const cfg = getGuildConfig(interaction.guildId);
       const embedsMap = ensureGuildEmbeds(cfg);
       const current = embedsMap[eventKey] || getDefaultEmbedConfig();
 
-      if (sub === "set") {
+      if (sub === "view") {
+        const rawEmbed = new EmbedBuilder()
+          .setColor(parseHexColor(current.color, 0x00A8FC))
+          .setTitle(`${CUSTOM_EMOJI.noteAnim} ${eventKey.toUpperCase()} Embed Configuration`)
+          .setDescription(
+            `${CUSTOM_EMOJI.arrow13} **Status:** **${current.enabled ? "ENABLED" : "DISABLED"}**\n` +
+            `${CUSTOM_EMOJI.arrow13} **Color:** \`${current.color || "#00A8FC"}\`\n` +
+            `${CUSTOM_EMOJI.arrow13} **Content:** ${current.content ? `\`${current.content.slice(0, 200)}\`` : "*None*"}\n` +
+            `${CUSTOM_EMOJI.arrow13} **Title:** ${current.title ? `\`${current.title.slice(0, 200)}\`` : "*None*"}\n` +
+            `${CUSTOM_EMOJI.arrow13} **Description:** ${current.description ? `\`\`\`\n${current.description.slice(0, 800)}\n\`\`\`` : "*None*\n"}` +
+            `${CUSTOM_EMOJI.arrow13} **Thumbnail:** ${current.thumbnail ? `\`${current.thumbnail}\`` : "*Default*"}\n` +
+            `${CUSTOM_EMOJI.arrow13} **Banner:** ${current.banner ? `\`${current.banner}\`` : "*Default*"}\n` +
+            `${CUSTOM_EMOJI.arrow13} **Footer:** ${current.footer ? `\`${current.footer.slice(0, 200)}\`` : "*None*"}`
+          )
+          .setFooter({ text: `Edit any field anytime with /embed edit event:${eventKey}` })
+          .setTimestamp();
+
+        return interaction.reply({ embeds: [rawEmbed], flags: MessageFlags.Ephemeral });
+      }
+
+      if (sub === "set" || sub === "edit") {
         const enabledOpt = interaction.options.getBoolean("enabled");
         const titleOpt = interaction.options.getString("title");
         const descOpt = interaction.options.getString("description");
@@ -4027,37 +4218,70 @@ if (commandName === "embedbuilder") {
         const footerOpt = interaction.options.getString("footer");
         const contentOpt = interaction.options.getString("content");
 
-        if (thumbOpt && !thumbOpt.trim().startsWith("{") && !isValidHttpUrl(thumbOpt)) {
+        const isClearToken = (v) => typeof v === "string" && ["none", "clear", "null"].includes(v.trim().toLowerCase());
+
+        if (thumbOpt !== null && !isClearToken(thumbOpt) && !thumbOpt.trim().startsWith("{") && !isValidHttpUrl(thumbOpt)) {
           return interaction.reply({
-            content: `${CUSTOM_EMOJI.crossAnim} Thumbnail must be a valid \`http://\`/\`https://\` URL or a placeholder like \`{server_thumbnail}\` or \`{user_avatar}\`.`,
+            content: `${CUSTOM_EMOJI.crossAnim} Thumbnail must be a valid \`http://\`/\`https://\` URL, a placeholder like \`{server_thumbnail}\` or \`{user_avatar}\`, or \`none\`.`,
             flags: MessageFlags.Ephemeral
           });
         }
 
-        if (bannerOpt && !bannerOpt.trim().startsWith("{") && !isValidHttpUrl(bannerOpt)) {
+        if (bannerOpt !== null && !isClearToken(bannerOpt) && !bannerOpt.trim().startsWith("{") && !isValidHttpUrl(bannerOpt)) {
           return interaction.reply({
-            content: `${CUSTOM_EMOJI.crossAnim} Banner must be a valid \`http://\`/\`https://\` URL or a placeholder like \`{server_banner}\` or \`{user_avatar}\`.`,
+            content: `${CUSTOM_EMOJI.crossAnim} Banner must be a valid \`http://\`/\`https://\` URL, a placeholder like \`{server_banner}\` or \`{user_avatar}\`, or \`none\`.`,
             flags: MessageFlags.Ephemeral
           });
         }
+
+        const resolveField = (incoming, existingVal) => {
+          if (incoming === null) return existingVal;
+          if (isClearToken(incoming)) return null;
+          return incoming;
+        };
+
+        const resolveMediaField = (incoming, existingVal) => {
+          if (incoming === null) return existingVal;
+          if (isClearToken(incoming)) return null;
+          return incoming.trim();
+        };
+
+        const updatedFields = [];
+        if (enabledOpt !== null) updatedFields.push(`status (\`${enabledOpt ? "ENABLED" : "DISABLED"}\`)`);
+        if (titleOpt !== null) updatedFields.push("title");
+        if (descOpt !== null) updatedFields.push("description");
+        if (colorOpt !== null) updatedFields.push("color");
+        if (thumbOpt !== null) updatedFields.push("thumbnail");
+        if (bannerOpt !== null) updatedFields.push("banner");
+        if (footerOpt !== null) updatedFields.push("footer");
+        if (contentOpt !== null) updatedFields.push("content");
+
+        if (updatedFields.length === 0) {
+          return interaction.reply({
+            content: `${CUSTOM_EMOJI.warningAnim} No fields were provided to update. Pass at least one option (e.g. \`title\`, \`description\`, \`color\`, \`banner\`, or \`enabled\`).`,
+            flags: MessageFlags.Ephemeral
+          });
+        }
+
+        const nextEnabled = enabledOpt !== null ? enabledOpt : current.enabled;
 
         embedsMap[eventKey] = {
           ...current,
-          enabled: enabledOpt,
-          title: titleOpt !== null ? titleOpt : current.title,
-          description: descOpt !== null ? descOpt : current.description,
-          color: colorOpt !== null ? colorOpt : current.color,
-          thumbnail: thumbOpt !== null ? thumbOpt.trim() : current.thumbnail,
-          banner: bannerOpt !== null ? bannerOpt.trim() : current.banner,
-          footer: footerOpt !== null ? footerOpt : current.footer,
-          content: contentOpt !== null ? contentOpt : current.content,
+          enabled: nextEnabled,
+          title: resolveField(titleOpt, current.title),
+          description: resolveField(descOpt, current.description),
+          color: colorOpt !== null ? colorOpt.trim() : current.color,
+          thumbnail: resolveMediaField(thumbOpt, current.thumbnail),
+          banner: resolveMediaField(bannerOpt, current.banner),
+          footer: resolveField(footerOpt, current.footer),
+          content: resolveField(contentOpt, current.content),
           timestamp: true
         };
 
         saveServerConfigs();
 
         return interaction.reply({
-          content: `${CUSTOM_EMOJI.checkAnim} Saved **${eventKey.toUpperCase()}** embed settings (**${enabledOpt ? "ENABLED" : "DISABLED"}**). Use \`/embedbuilder preview event:${eventKey}\` to inspect it.`,
+          content: `${CUSTOM_EMOJI.checkAnim} Updated **${eventKey.toUpperCase()}** embed (**${nextEnabled ? "ENABLED" : "DISABLED"}**) — changed: ${updatedFields.join(", ")}. Use \`/embed preview event:${eventKey}\` or \`/embed view event:${eventKey}\` to inspect it.`,
           flags: MessageFlags.Ephemeral
         });
       }
@@ -4718,27 +4942,45 @@ if (sub === "linkrole") {
       });
     }
 
-    /* --- BADWORD MANAGER (ADMIN ONLY) --- */
+    /* --- PER-SERVER BADWORD & AUTOMOD PUNISHMENT MANAGER (ADMIN ONLY) --- */
     if (commandName === "badword") {
       if (!isGuildAdmin(member)) return noPerm();
 
       const sub = interaction.options.getSubcommand();
       if (sub !== "list" && !(await requireOwnerAuth(interaction))) return;
 
+      const cfg = getGuildConfig(interaction.guildId);
+      const serverWords = cfg.automod.badWords;
+      const durations = cfg.automod.durations;
+
       if (sub === "add") {
         const tier = interaction.options.getString("tier");
         const word = interaction.options.getString("word").trim().toLowerCase();
         if (!word) return interaction.reply({ content: "❌ Provide a valid word or phrase.", ephemeral: true });
 
-        if (!Array.isArray(badWordsDB[tier])) badWordsDB[tier] = [];
-        if (badWordsDB[tier].some(w => w.toLowerCase() === word)) {
-          return interaction.reply({ content: `⚠️ \`${word}\` is already in **${tier.toUpperCase()}**.`, ephemeral: true });
+        if (!Array.isArray(serverWords[tier])) serverWords[tier] = [];
+        if (serverWords[tier].some(w => w.toLowerCase() === word)) {
+          return interaction.reply({ content: `⚠️ \`${word}\` is already in this server's **${tier.toUpperCase()}** list.`, ephemeral: true });
         }
 
-        badWordsDB[tier].push(word);
-        fs.writeFileSync("./bad_words.json", JSON.stringify(badWordsDB, null, 2));
+        serverWords[tier].push(word);
+        saveServerConfigs();
+
+        await sendModLog(
+          interaction.guild,
+          new EmbedBuilder()
+            .setColor(0x00A8FC)
+            .setTitle(`${CUSTOM_EMOJI.chatModeration} Moderation Log — BadWord Added`)
+            .setDescription(
+              `${CUSTOM_EMOJI.arrow13} **Moderator:** ${interaction.user}\n` +
+              `${CUSTOM_EMOJI.arrow13} **Tier:** \`${tier.toUpperCase()}\`\n` +
+              `${CUSTOM_EMOJI.arrow13} **Word:** ||\`${word}\`||`
+            )
+            .setTimestamp()
+        );
+
         return interaction.reply({
-          content: `✅ Added \`${word}\` to **${tier.toUpperCase()}** AutoMod list.`,
+          content: `${CUSTOM_EMOJI.checkAnim} Added \`${word}\` to **${interaction.guild.name}**'s **${tier.toUpperCase()}** AutoMod list.`,
           ephemeral: true
         });
       }
@@ -4746,17 +4988,81 @@ if (sub === "linkrole") {
       if (sub === "remove") {
         const tier = interaction.options.getString("tier");
         const word = interaction.options.getString("word").trim().toLowerCase();
-        if (!Array.isArray(badWordsDB[tier])) badWordsDB[tier] = [];
+        if (!Array.isArray(serverWords[tier])) serverWords[tier] = [];
 
-        const before = badWordsDB[tier].length;
-        badWordsDB[tier] = badWordsDB[tier].filter(w => w.toLowerCase() !== word);
-        if (badWordsDB[tier].length === before) {
-          return interaction.reply({ content: `❌ \`${word}\` was not found in **${tier.toUpperCase()}**.`, ephemeral: true });
+        const before = serverWords[tier].length;
+        serverWords[tier] = serverWords[tier].filter(w => w.toLowerCase() !== word);
+        if (serverWords[tier].length === before) {
+          return interaction.reply({ content: `❌ \`${word}\` was not found in this server's **${tier.toUpperCase()}** list.`, ephemeral: true });
         }
 
-        fs.writeFileSync("./bad_words.json", JSON.stringify(badWordsDB, null, 2));
+        saveServerConfigs();
+
+        await sendModLog(
+          interaction.guild,
+          new EmbedBuilder()
+            .setColor(0x00A8FC)
+            .setTitle(`${CUSTOM_EMOJI.chatModeration} Moderation Log — BadWord Removed`)
+            .setDescription(
+              `${CUSTOM_EMOJI.arrow13} **Moderator:** ${interaction.user}\n` +
+              `${CUSTOM_EMOJI.arrow13} **Tier:** \`${tier.toUpperCase()}\`\n` +
+              `${CUSTOM_EMOJI.arrow13} **Word:** ||\`${word}\`||`
+            )
+            .setTimestamp()
+        );
+
         return interaction.reply({
-          content: `🗑️ Removed \`${word}\` from **${tier.toUpperCase()}** AutoMod list.`,
+          content: `🗑️ Removed \`${word}\` from **${interaction.guild.name}**'s **${tier.toUpperCase()}** AutoMod list.`,
+          ephemeral: true
+        });
+      }
+
+      if (sub === "punishment") {
+        const pType = interaction.options.getString("type");
+        const rawDur = interaction.options.getString("duration").trim().toLowerCase();
+        const isPerm = rawDur === "perm" || rawDur === "permanent";
+
+        if (pType !== "ban" && isPerm) {
+          return interaction.reply({
+            content: `${CUSTOM_EMOJI.crossAnim} Only **AutoMod Ban** can be set to \`perm\`. For Mute or Anti-Spam Mute, enter a duration like \`10m\`, \`2h\`, or \`1d\`.`,
+            ephemeral: true
+          });
+        }
+
+        if (!isPerm) {
+          const parsedMs = ms(rawDur);
+          if (!parsedMs || parsedMs < 10000) {
+            return interaction.reply({
+              content: `${CUSTOM_EMOJI.crossAnim} Invalid duration. Use formats like \`10m\`, \`2h\`, \`7d\`${pType === "ban" ? ", or `perm`" : ""}.`,
+              ephemeral: true
+            });
+          }
+          if ((pType === "mute" || pType === "spam") && parsedMs > 28 * 24 * 3600000) {
+            return interaction.reply({
+              content: `${CUSTOM_EMOJI.crossAnim} Discord timeouts cannot exceed **28d**.`,
+              ephemeral: true
+            });
+          }
+        }
+
+        durations[pType] = isPerm ? "perm" : rawDur;
+        saveServerConfigs();
+
+        await sendModLog(
+          interaction.guild,
+          new EmbedBuilder()
+            .setColor(0x00A8FC)
+            .setTitle(`${CUSTOM_EMOJI.settings} Moderation Log — AutoMod Duration Updated`)
+            .setDescription(
+              `${CUSTOM_EMOJI.arrow13} **Moderator:** ${interaction.user}\n` +
+              `${CUSTOM_EMOJI.arrow13} **Rule:** \`${pType.toUpperCase()}\`\n` +
+              `${CUSTOM_EMOJI.arrow13} **Duration:** \`${durations[pType]}\``
+            )
+            .setTimestamp()
+        );
+
+        return interaction.reply({
+          content: `${CUSTOM_EMOJI.checkAnim} Set **${pType.toUpperCase()}** punishment duration for **${interaction.guild.name}** to **\`${durations[pType]}\`**.`,
           ephemeral: true
         });
       }
@@ -4766,14 +5072,18 @@ if (sub === "linkrole") {
         const tiersToShow = tierFilter ? [tierFilter] : ["warn", "mute", "ban"];
 
         const lines = tiersToShow.map(t => {
-          const list = badWordsDB[t] || [];
+          const list = serverWords[t] || [];
           return `**${t.toUpperCase()} (${list.length}):** ${list.length ? list.map(w => `\`${w}\``).join(", ") : "*None*"}`;
         });
 
         const embed = new EmbedBuilder()
           .setColor(0x8600FF)
-          .setTitle("🛡️ AutoMod Bad Words List")
-          .setDescription(lines.join("\n\n"))
+          .setTitle(`🛡️ ${interaction.guild.name} • AutoMod Bad Words & Durations`)
+          .setDescription(
+            `**Punishment Durations:**\n` +
+            `${CUSTOM_EMOJI.arrow13} **AutoMod Ban:** \`${durations.ban}\` | **AutoMod Mute:** \`${durations.mute}\` | **Anti-Spam Mute:** \`${durations.spam}\`\n\n` +
+            lines.join("\n\n")
+          )
           .setTimestamp();
 
         return interaction.reply({ embeds: [embed], ephemeral: true });
@@ -4827,6 +5137,20 @@ if (sub === "linkrole") {
         saveBans();
         await interaction.guild.members.ban(targetUser.id, { reason });
 
+        await sendModLog(
+          interaction.guild,
+          new EmbedBuilder()
+            .setColor(0x00A8FC)
+            .setTitle(`${CUSTOM_EMOJI.chatModeration} Moderation Log — Permanent Ban`)
+            .setDescription(
+              `${CUSTOM_EMOJI.arrow13} **Moderator:** ${interaction.user}\n` +
+              `${CUSTOM_EMOJI.arrow13} **Target:** ${targetUser} (\`${targetUser.id}\`)\n` +
+              `${CUSTOM_EMOJI.arrow13} **Duration:** \`Permanent\`\n` +
+              `${CUSTOM_EMOJI.arrow13} **Reason:** ${reason}`
+            )
+            .setTimestamp()
+        );
+         
         return interaction.reply(
           `🔨 ${targetUser.tag} permanently banned.\nReason: ${reason}`
         );
@@ -4847,6 +5171,20 @@ if (sub === "linkrole") {
       saveBans();
       await interaction.guild.members.ban(targetUser.id, { reason: `${reason} | Temp Ban` });
 
+      await sendModLog(
+        interaction.guild,
+        new EmbedBuilder()
+          .setColor(0x00A8FC)
+          .setTitle(`${CUSTOM_EMOJI.chatModeration} Moderation Log — Temp Ban`)
+          .setDescription(
+            `${CUSTOM_EMOJI.arrow13} **Moderator:** ${interaction.user}\n` +
+            `${CUSTOM_EMOJI.arrow13} **Target:** ${targetUser} (\`${targetUser.id}\`)\n` +
+            `${CUSTOM_EMOJI.arrow13} **Duration:** \`${duration}\`\n` +
+            `${CUSTOM_EMOJI.arrow13} **Reason:** ${reason}`
+          )
+          .setTimestamp()
+      );
+       
       interaction.reply(
         `🔨 ${targetUser.tag} banned for ${duration}`
       );
@@ -4892,6 +5230,19 @@ if (sub === "linkrole") {
         });
 
         saveBans();
+
+        await sendModLog(
+          interaction.guild,
+          new EmbedBuilder()
+            .setColor(0x00A8FC)
+            .setTitle(`${CUSTOM_EMOJI.chatModeration} Moderation Log — Unban`)
+            .setDescription(
+              `${CUSTOM_EMOJI.arrow13} **Moderator:** ${interaction.user}\n` +
+              `${CUSTOM_EMOJI.arrow13} **Target ID:** \`${userId}\``
+            )
+            .setTimestamp()
+        );
+         
         return interaction.reply(`🔓 User ${userId} has been unbanned.`);
       } catch {
         return interaction.reply({ content: "❌ Failed to unban user. Make sure the ID is valid.", ephemeral: true });
@@ -4946,6 +5297,20 @@ if (sub === "linkrole") {
       });
 
       saveWarnings();
+       
+      await sendModLog(
+        interaction.guild,
+        new EmbedBuilder()
+          .setColor(0x00A8FC)
+          .setTitle(`${CUSTOM_EMOJI.chatModeration} Moderation Log — Warn`)
+          .setDescription(
+            `${CUSTOM_EMOJI.arrow13} **Moderator:** ${interaction.user}\n` +
+            `${CUSTOM_EMOJI.arrow13} **Target:** ${target} (\`${target.id}\`)\n` +
+            `${CUSTOM_EMOJI.arrow13} **Reason:** ${reason}`
+          )
+          .setTimestamp()
+      );
+       
       return interaction.reply(
         `⚠️ ${target.tag} warned.\nReason: ${reason}`
       );
@@ -5040,6 +5405,20 @@ if (sub === "linkrole") {
       });
 
       saveMutes();
+       
+      await sendModLog(
+        interaction.guild,
+        new EmbedBuilder()
+          .setColor(0x00A8FC)
+          .setTitle(`${CUSTOM_EMOJI.chatModeration} Moderation Log — Mute`)
+          .setDescription(
+            `${CUSTOM_EMOJI.arrow13} **Moderator:** ${interaction.user}\n` +
+            `${CUSTOM_EMOJI.arrow13} **Target:** ${targetUser} (\`${targetUser.id}\`)\n` +
+            `${CUSTOM_EMOJI.arrow13} **Reason:** ${reason}`
+          )
+          .setTimestamp()
+      );
+       
       return interaction.reply(
         `🔇 ${targetUser.tag} has been muted.\nReason: ${reason}`
       );
@@ -5067,6 +5446,19 @@ if (sub === "linkrole") {
       });
 
       saveMutes();
+       
+      await sendModLog(
+        interaction.guild,
+        new EmbedBuilder()
+          .setColor(0x00A8FC)
+          .setTitle(`${CUSTOM_EMOJI.chatModeration} Moderation Log — Unmute`)
+          .setDescription(
+            `${CUSTOM_EMOJI.arrow13} **Moderator:** ${interaction.user}\n` +
+            `${CUSTOM_EMOJI.arrow13} **Target:** ${targetUser} (\`${targetUser.id}\`)`
+          )
+          .setTimestamp()
+      );
+       
       return interaction.reply(`🔊 ${targetUser.tag} has been unmuted.`);
     }
 
@@ -7625,7 +8017,7 @@ client.on("messageDelete", async (message) => {
   if (MONITORED_CHANNEL_ID && message.channel.id !== MONITORED_CHANNEL_ID) return;
 
   const cfg = getGuildConfig(message.guild.id);
-  const logChannel = cfg.channels.audit ? message.guild.channels.cache.get(cfg.channels.audit) : null;
+  const logChannel = cfg.channels.msglog ? message.guild.channels.cache.get(cfg.channels.msglog) : null;
   if (!logChannel) return;
 
   const content = message.content ? message.content.slice(0, 1000) : "*No text content (Embed or Attachment only)*";
@@ -7661,7 +8053,7 @@ client.on("messageUpdate", async (oldMessage, newMessage) => {
   if (oldMessage.content === newMessage.content) return;
 
   const cfg = getGuildConfig(newMessage.guild.id);
-  const logChannel = cfg.channels.audit ? newMessage.guild.channels.cache.get(cfg.channels.audit) : null;
+  const logChannel = cfg.channels.msglog ? newMessage.guild.channels.cache.get(cfg.channels.msglog) : null;
   if (!logChannel) return;
 
   const oldText = oldMessage.content ? oldMessage.content.slice(0, 900) : "*Original content uncached*";
