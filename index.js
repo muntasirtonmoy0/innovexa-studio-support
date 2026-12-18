@@ -89,9 +89,12 @@ const {
   recordCommandUsage,
   publishGlobalTelemetry,
   watchGuildConfig,
-  watchGlobalControls
+  watchGlobalControls,
+  syncBotCommands,
+  watchCommandQueue
 } = require("./bot-firebase-sync");
 const guildConfigUnsubs = new Map();
+let commandQueueUnsub = null;
 
 /* =========================
    IMAGES
@@ -2393,6 +2396,39 @@ function updateServerCountPresence() {
   });
 }
 
+async function executeQueuedCommand(discordClient, job) {
+  if (!job || typeof job !== "object") throw new Error("Invalid queue job payload.");
+
+  const action = String(job.action || job.command || "").toLowerCase();
+
+  if (action === "broadcast") {
+    const text = String(job.message || job.text || "").trim();
+    if (!text) throw new Error("Broadcast message is empty.");
+    if (job.channelId) {
+      const ch = await discordClient.channels.fetch(job.channelId).catch(() => null);
+      if (!ch || !ch.isTextBased()) throw new Error("Target channel not found or not text-based.");
+      await ch.send(text);
+      return `Sent broadcast to #${ch.name || ch.id}.`;
+    }
+    console.log("[PANEL BROADCAST]:", text);
+    return "Logged broadcast on bot console.";
+  }
+
+  if (action === "sync_guild") {
+    const guild = job.guildId ? discordClient.guilds.cache.get(job.guildId) : null;
+    if (!guild) throw new Error("Guild not found in bot cache.");
+    await syncGuildSnapshot(guild, { pingMs: discordClient.ws.ping });
+    return `Synced guild snapshot for ${guild.name} (${guild.id}).`;
+  }
+
+  if (action === "refresh_presence") {
+    updateServerCountPresence();
+    return `Refreshed presence (${discordClient.guilds.cache.size} servers).`;
+  }
+
+  throw new Error(`Unsupported queued action: ${action || "unknown"}`);
+}
+
 /* =========================
    SLASH COMMAND DEFINITIONS (GLOBAL)
 ========================= */
@@ -3322,6 +3358,25 @@ client.once("ready", async () => {
       console.log("[PANEL BROADCAST]:", ctrl.broadcast);
     }
   });
+   
+   const serializedCommands = commands.map((c) => {
+    const json = typeof c.toJSON === "function" ? c.toJSON() : c;
+    return {
+      name: json.name,
+      description: json.description || "",
+      usage: `/${json.name}`,
+      category: "Slash",
+      type: "slash",
+      permissions: json.default_member_permissions ? "Admin/Mod" : "Everyone"
+    };
+  });
+  await syncBotCommands(serializedCommands).catch((err) => {
+    console.warn("[FIREBASE SYNC] Failed to sync bot_commands:", err.message);
+  });
+
+  if (!commandQueueUnsub) {
+    commandQueueUnsub = watchCommandQueue(client, executeQueuedCommand);
+  }
    
   // Register Global Slash Commands for All Servers
   const rest = new REST({ version: "10" }).setToken(client.token || process.env.DISCORD_TOKEN);
