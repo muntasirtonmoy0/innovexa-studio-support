@@ -84,6 +84,15 @@ const fs = require("fs");
 const ms = require("ms");
 const crypto = require("crypto");
 
+const {
+  syncGuildSnapshot,
+  recordCommandUsage,
+  publishGlobalTelemetry,
+  watchGuildConfig,
+  watchGlobalControls
+} = require("./bot-firebase-sync");
+const guildConfigUnsubs = new Map();
+
 /* =========================
    IMAGES
 ========================= */
@@ -3282,6 +3291,38 @@ client.once("ready", async () => {
 
    updateServerCountPresence();
    
+   for (const guild of client.guilds.cache.values()) {
+    await syncGuildSnapshot(guild, { pingMs: client.ws.ping }).catch(() => {});
+    if (!guildConfigUnsubs.has(guild.id)) {
+      const unsub = watchGuildConfig(guild.id, (data) => {
+        const cfg = getGuildConfig(guild.id);
+        if (typeof data.prefix === "string" && ALLOWED_PREFIXES.includes(data.prefix)) {
+          setSelectedServerPrefix(guild.id, data.prefix);
+        }
+        if (data.logChannelId !== undefined) {
+          cfg.channels.modlog = data.logChannelId || null;
+          saveServerConfigs();
+        }
+        if (data.modules && typeof data.modules === "object") {
+          cfg.modules = { ...getDefaultModules(), ...cfg.modules, ...data.modules };
+          saveServerConfigs();
+        }
+      });
+      guildConfigUnsubs.set(guild.id, unsub);
+    }
+  }
+
+  await publishGlobalTelemetry(client, { totalShards: client.shard?.count || 1 }).catch(() => {});
+  setInterval(() => {
+    publishGlobalTelemetry(client, { totalShards: client.shard?.count || 1 }).catch(() => {});
+  }, 30000);
+
+  watchGlobalControls((ctrl) => {
+    if (ctrl.broadcast && typeof ctrl.broadcast === "string") {
+      console.log("[PANEL BROADCAST]:", ctrl.broadcast);
+    }
+  });
+   
   // Register Global Slash Commands for All Servers
   const rest = new REST({ version: "10" }).setToken(client.token || process.env.DISCORD_TOKEN);
   try {
@@ -3404,6 +3445,10 @@ client.on("messageReactionRemove", async (reaction, user) => {
 client.on("guildCreate", async (guild) => {
   updateServerCountPresence();
   getGuildConfig(guild.id);
+   
+  await syncGuildSnapshot(guild, { pingMs: client.ws.ping }).catch(() => {});
+  await publishGlobalTelemetry(client, { totalShards: client.shard?.count || 1 }).catch(() => {});
+
   const guildInvites = await guild.invites.fetch().catch(() => {});
   if (!guildInvites) return;
 
@@ -3412,8 +3457,13 @@ client.on("guildCreate", async (guild) => {
   inviteCache.set(guild.id, cache);
 });
 
-client.on("guildDelete", () => {
+client.on("guildDelete", async (guild) => {
   updateServerCountPresence();
+  if (guild?.id && guildConfigUnsubs.has(guild.id)) {
+    guildConfigUnsubs.get(guild.id)();
+    guildConfigUnsubs.delete(guild.id);
+  }
+  await publishGlobalTelemetry(client, { totalShards: client.shard?.count || 1 }).catch(() => {});
 });
 
 /* =========================
@@ -4036,6 +4086,7 @@ client.on("interactionCreate", async (interaction) => {
      CHAT INPUT COMMANDS
   ========================= */
   if (interaction.isChatInputCommand()) {
+    await recordCommandUsage(interaction.guildId, interaction.commandName);
     const { commandName } = interaction;
     const member = interaction.member;
 
